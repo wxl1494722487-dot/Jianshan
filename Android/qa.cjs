@@ -20,7 +20,7 @@ console.log('Testing packaged assets in',out);
  await p.exposeFunction('port',async(op,raw)=>{
  let o=JSON.parse(raw);
  if(op==='write'){files[o.key]=o.value;return ''}
- if(op==='pick'){if(o.kind==='txt')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n南山有云。\n第二章 暮\n青山苍苍。'});
+ if(op==='pick'){if(o.kind==='txt')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n'+'南山有云。\n'.repeat(110)+'第二章 暮\n青山苍苍。'});
  if(o.kind.endsWith('.jpg')){files[o.kind]=fs.readFileSync(pack+'/art/print2.png');return o.kind}}
  if(op==='get'||op==='search'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
  return ''
@@ -30,19 +30,27 @@ console.log('Testing packaged assets in',out);
  await p.goto(url);const wait=ms=>p.waitForTimeout(ms);
  const tap=async a=>{await p.locator('[data-a="'+a+'"]:visible').first().tap();await wait(130)};
  async function snap(n){await p.evaluate(()=>document.fonts.ready);await wait(250);await p.screenshot({path:out+'/'+n+'.png'})}
- await p.waitForSelector('.rail');assert.equal(await p.locator(".tile").count(),0);await snap("shelf");
+ await p.waitForSelector('[data-a="txt"]');
+ assert(await p.evaluate(()=>!sources.length&&!db.books.length&&!db.history.length&&!Object.keys(db.days).length&&!Object.keys(db.marks).length));
+ assert(await p.locator(".island button").evaluateAll(items=>items.length===2&&items[0].offsetTop===items[1].offsetTop));
+ await snap("shelf");
+ await tap("nav:2");await snap("empty-stats");await tap("nav:0");
+ await tap("nav:1");assert.equal(await p.locator("#results").innerText(),"");await tap("nav:0");
+ await tap("txt");await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);
+ const imported=await p.evaluate(()=>current.id);
+ await p.touchscreen.tap(180,330);await tap("exit");await p.waitForSelector('.rail');
  assert.equal(await p.locator('nav button').count(),2);
  await tap("more");await tap("skin");await tap("mode:night");await p.reload();await p.waitForSelector('.rail');
  assert(await p.evaluate(()=>pref.mode==='night'&&document.body.classList.contains('night')));await snap('shelf-night');
- await tap("info:25192");await snap("shelf-detail-night");await tap("dismiss");
- await tap("read:25192");await p.waitForSelector('#pages p');assert(await p.evaluate(()=>pref.theme===4));await p.touchscreen.tap(180,330);await tap('exit');
+ await tap("info:"+imported);await snap("shelf-detail-night");await tap("dismiss");
+ await tap("read:"+imported);await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);assert(await p.evaluate(()=>pref.theme===4));await p.touchscreen.tap(180,330);await tap('exit');
  assert(await p.evaluate(()=>document.body.classList.contains('night')));
  await tap("more");await tap("skin");await tap("mode:day");assert(await p.evaluate(()=>!document.body.classList.contains('night')));
  await tap("more");await tap("skin");await tap("mode:system");await p.emulateMedia({colorScheme:"dark"});await wait(250);
  assert(await p.evaluate(()=>document.body.classList.contains('night')));await p.emulateMedia({colorScheme:"light"});await wait(250);
  assert(await p.evaluate(()=>!document.body.classList.contains('night')));
- await tap("fold");assert.equal(await p.locator(".tile").count(),3);await snap("expanded");await tap("fold");assert.equal(await p.evaluate(()=>sources.length),0);
- await tap("read:25192");await p.waitForSelector('#pages p');await wait(480);
+ await tap("fold");assert.equal(await p.locator(".tile").count(),1);await snap("expanded");await tap("fold");assert.equal(await p.evaluate(()=>sources.length),0);
+ await tap("read:"+imported);await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);await wait(480);
  await p.evaluate(()=>{$('toast').hidden=true});await snap("reader");
  let c=await p.evaluate(()=>count);console.log('page count',c);assert(c>1);
  const phone=await p.context().newCDPSession(p);
@@ -71,17 +79,11 @@ console.log('Testing packaged assets in',out);
  await p.touchscreen.tap(185,335);await tap("toc");await p.locator('#sheet [data-a="jump:1"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),1);
  await p.touchscreen.tap(190,330);await tap("toc");await tap("toc:1");await p.locator('[data-a^="jump:0:"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),0);
  await p.touchscreen.tap(190,330);await tap("exit");
- await tap("nav:2");await snap("stats");await tap("nav:0");await tap("more");await tap("nav:3");await snap('sources');assert.equal(await p.evaluate(()=>sources.length),0);await tap("nav:0");await tap("add");await tap("txt");await wait(500);
- assert.equal(await p.evaluate(()=>current.title),'长卷');await p.touchscreen.tap(180,330);await tap("exit");
- await tap("nav:1");await tap("term:"+encodeURIComponent("浮生六记"));await wait(500);
- assert(await p.evaluate(()=>!sources.length&&localBooks.length===1&&localBooks[0].id==="25192"));
+ await tap("nav:2");await snap("stats");await tap("nav:0");await tap("more");await tap("nav:3");await snap('sources');assert.equal(await p.evaluate(()=>sources.length),0);await tap("nav:0");
+ await tap("nav:1");await p.locator("#query").fill("长卷");await tap("go");await wait(500);
+ assert(await p.evaluate(id=>!sources.length&&localBooks.length===1&&localBooks[0].id===id,imported));
  await p.reload();await p.waitForSelector('.rail');
- assert(await p.evaluate(()=>!sources.length&&db.books.length===4&&db.history.includes("浮生六记")&&db.marks["25192"].length===1&&Object.keys(db.days).length>0));
- for(let id of ["1342","25242"]){
-  await tap("fold");await tap("read:"+id); await p.waitForSelector('#pages p');await wait(500);
-  assert(await p.evaluate(()=>ready&&count>=1));
-  await p.touchscreen.tap(180,330);await tap("exit");
- }
+ assert(await p.evaluate(id=>!sources.length&&db.books.length===1&&db.history.includes("长卷")&&db.marks[id].length===1&&Object.keys(db.days).length>0,imported));
  const metrics=await p.evaluate(async()=>{
   clearSearch();
   const old=host;

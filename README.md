@@ -5,17 +5,17 @@
 一款为 iPhone 和 Android 手机设计的本地阅读器。翻开一本书，左右滑动翻页，轻点中央调出阅读菜单。书架、进度、书签和阅读统计保存在本机，无需注册。
 
 <p align="center">
-  <img src="docs/shelf.png" width="31%" alt="三本书的书架">
-  <img src="docs/reader.png" width="31%" alt="浮生六记正文">
-  <img src="docs/toc.png" width="31%" alt="目录与书签">
+  <img src="docs/shelf.png" width="31%" alt="首次打开的空书架">
+  <img src="docs/empty-stats.png" width="31%" alt="首次打开的阅读统计">
+  <img src="docs/sources.png" width="31%" alt="首次打开的书源管理">
 </p>
 
 上图为 Android 版在手机尺寸浏览器中的界面预览。
 
 ## 开始阅读
 
-- 自带沈复《浮生六记》、鲁迅《野草》和 Jane Austen 的《傲慢与偏见》英文原文。三本书均可离线打开。
-- 书架左右滑动切换封面，上滑展开全部藏书，列表到顶后下滑收起。点击右上角的加号导入 TXT，长按书封管理书籍。找书与书源管理在书架右上角，底部保留书架和统计。
+- 全新安装后书架、书源、搜索记录、书签和阅读统计均为空。点击右上角的加号导入自己的 TXT 文件即可离线阅读。升级安装会保留本机已有的个人数据。
+- 书架左右滑动切换封面，上滑展开全部藏书，列表到顶后下滑收起。长按书封管理书籍。找书与书源管理在书架右上角，底部保留书架和统计。
 - 阅读设置分为排版、翻页和显示。支持导入字体、调整字号与行距、隐藏状态栏、两侧轻点均翻下一页，并可选择无动画、平滑、仿真或上下滑动。开启 iPhone 音量键翻页后，系统音量会同步变化，在音量上下限继续按同方向键无法触发翻页。
 - 背景色可横向选择，也可导入本地图片。JSON 文件需内嵌 Base64 图片数据，例如 `{"image":"data:image/jpeg;base64,…"}`。请将省略号替换为完整的图片编码。
 - 在统计页查看每天及每本书的阅读时间。计时会在应用进入后台或长时间无翻页时暂停。
@@ -35,10 +35,15 @@
 
 ### iOS
 
-使用 Xcode 26 或更新版本，安装 iOS 平台支持及对应的模拟器运行时。最低系统为 iOS 17。
+仓库提供源码。使用自己的 Mac 和 Apple 账户（原 Apple ID）即可为个人 iPhone 签名安装，无需向项目作者提供密码、验证码或设备编号。
 
-1. 打开 `Folio.xcodeproj`，选择 **Folio**。SwiftSoup 使用仓库内的本地 Swift 包。
-2. 选择模拟器运行。安装到 iPhone 时，请使用自己的开发团队和可用的 Bundle Identifier。
+1. 在 Mac 上安装 Xcode 26 或更新版本及 iOS 平台支持。下载并解压 [main 分支源码](https://github.com/differance-dfhs/Jianshan/archive/refs/heads/main.zip)，打开 `Folio.xcodeproj`。最低系统为 iOS 17。
+2. 在 Xcode 的 Settings → Apple Accounts 中登录自己的 Apple 账户。
+3. 选择 Folio 项目下的 Folio 目标，在 Signing & Capabilities 中勾选 Automatically manage signing。Team 选择自己的 Personal Team，将 Bundle Identifier 改为自己独有的标识符。
+4. 连接并解锁 iPhone，按系统提示信任这台 Mac，在「设置 → 隐私与安全性」中开启开发者模式并按提示重启。回到 Xcode，选择自己的 iPhone，按 ⌘R 编译安装。
+5. 如设备提示需要信任开发者，在「设置 → 通用 → VPN 与设备管理」中核对自己的开发者身份后再确认。信任操作不能为未注册的设备补签。
+
+[苹果免费个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account)规定，描述文件自签发起有效期为 7 天。到期后使用相同账户、团队和 Bundle Identifier 重新运行安装。保留原应用并备份重要文件，卸载会清除本机数据。
 
 ### Android
 
@@ -59,4 +64,4 @@ bash Android/build.sh
 
 ## 许可
 
-原创代码和自绘图形采用 [MIT 许可](LICENSE)。三本书的正文、字库与 SwiftSoup 分别见[内容来源与第三方许可](NOTICE.md)。
+原创代码和自绘图形采用 [MIT 许可](LICENSE)。字库与 SwiftSoup 分别见[内容来源与第三方许可](NOTICE.md)。

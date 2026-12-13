@@ -54,11 +54,9 @@ document.addEventListener('click',async e=>{
  let el=e.target.closest('button[data-a]');if(!el)return;let [name,...args]=el.dataset.a.split(':');
  try{if(actions[name])await actions[name](...args)}catch(ex){handle(ex)}
 });
-const original=[
- ['25192','浮生六记','沈复',6],['25242','野草','鲁迅',7],['1342','傲慢与偏见','简·奥斯汀',8]
-].map(([id,title,author,art])=>({id,title,author,art,kind:'builtin'}));
 const defaults={font:0,size:19,spacing:9,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,volume:false,bothNext:false,turnStyle:"smooth"};
-const db=JSON.parse(localStorage.getItem('library')||'null')||{books:original,marks:{},history:[],days:{},prefs:{...defaults},list:false};
+const db=JSON.parse(localStorage.getItem('library')||'null')||{books:[],marks:{},history:[],days:{},prefs:{...defaults},list:false};
+db.books=db.books.filter(b=>b.kind!=='builtin'||b.source);
 const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));
 const bookBy=id=>db.books.find(b=>b.id===id)||(current?.id===id?current:null);
 const linkFile=(b,suffix)=>'b'+b.id+'_'+(b.ed||0)+'_'+suffix;

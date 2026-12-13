@@ -21,8 +21,8 @@ nav{position:fixed;z-index:3;bottom:16px;left:50%;transform:translateX(-50%);bor
 /* Edge-to-edge shelf with a single, movable focus. */
 body.onShelf{background:linear-gradient(170deg,#fff9,#f7f9fc 85%),var(--aura,#a0bbb4);background-attachment:fixed}
 body.onShelf:before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(ellipse 90% 53% at 24% 30%,var(--aura,#d4e8e3),transparent 85%);opacity:.37}
-.onShelf .top{padding:12px 0}.onShelf .top .island{display:flex;align-items:center;flex-direction:row;gap:0;border-radius:32px}
-.onShelf .top .island .icon{background:none;box-shadow:none;border:0;backdrop-filter:none;-webkit-backdrop-filter:none}
+.onShelf .top{padding:12px 0}.top .island{display:flex;align-items:center;flex-direction:row;gap:0;border-radius:32px}
+.top .island .icon{background:none;box-shadow:none;border:0;backdrop-filter:none;-webkit-backdrop-filter:none}
 .collapsed{touch-action:none;display:flex;flex-direction:column;min-height:100vh;padding-bottom:99px}
 .onShelf .glass,.onShelf .top button,.onShelf nav button:not(.on){color:#203340}
 .onShelf .glass,.onShelf .top>.flex>.icon{border:1px solid #fff9;background:linear-gradient(143deg,#ffffffc4,#ffffff61);box-shadow:inset 0 1px 0 #fff9,0 1px 3px #112a4210,0 8px 26px #2034480b}
@@ -83,7 +83,7 @@ nav{height:60px;width:min(82vw,218px);padding:5px}nav button{flex-direction:row;
 body.night.onShelf{background:linear-gradient(164deg,#0b151dcc,#0b1218 90%),var(--aura,#588188)}
 body.night.onShelf:before{opacity:.18}
 .night.onShelf .glass,.night.onShelf .top>.flex>.icon,.night nav,.night .bookPage .glass,.night .resultCard{background:linear-gradient(152deg,#31404aca,#1d272fdc);border-color:#ffffff17;box-shadow:inset 0 1px 0 #ffffff0c,0 4px 14px #0002;color:var(--fg)}
-.night.onShelf .island .icon{color:var(--fg)}
+.night .island .icon{color:var(--fg)}
 .night .foldButton,.night.onShelf nav button:not(.on){color:var(--fg)}.night .foldButton small{color:var(--sub)}
 .night .foldButton svg:last-child{stroke:currentColor}
 .night .dots i{background:#ffffff40}.night .dots .active{background:#ffffffbc}

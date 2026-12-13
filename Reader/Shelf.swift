@@ -66,15 +66,15 @@ struct Cover: View {
                     context.stroke(path,with:.color(Color(hex:0x151718)),lineWidth:w*0.014)
                 }
             }
-            Text("野 草").font(.system(size:w*0.29,weight:.black)).foregroundStyle(.black).offset(y:-w*0.39)
-            Text("鲁  迅").font(.system(size:w*0.082,weight:.bold)).foregroundStyle(.black).offset(y:-w*0.156)
+            Text(book.title).lineLimit(2).minimumScaleFactor(0.6).font(.system(size:w*0.29,weight:.black)).foregroundStyle(.black).offset(y:-w*0.39)
+            Text(book.author).lineLimit(1).font(.system(size:w*0.082,weight:.bold)).foregroundStyle(.black).offset(y:-w*0.156)
         case 8:
             Color(hex:0xF6DACC)
             ForEach(0..<22,id:\.self) { i in
                 Ellipse().stroke(Color(hex:0x87384C),lineWidth:w*0.009)
                     .frame(width:w*0.33,height:w*0.86).rotationEffect(.degrees(Double(i)*8.182)).offset(y:w*0.28)
             }
-            Text("Pride and\nPrejudice").font(.custom("Baskerville-Bold",size:w*0.165))
+            Text(book.title).lineLimit(2).minimumScaleFactor(0.6).font(.custom("Baskerville-Bold",size:w*0.165))
                 .multilineTextAlignment(.center).foregroundStyle(Color(hex:0x502539)).offset(y:-w*0.4)
         default:
             Color(hex:0x3765B5)
@@ -333,7 +333,7 @@ struct Shelf: View {
             }.font(.system(size:19,weight:.regular)).buttonStyle(.plain)
             .padding(.leading,22).padding(.trailing,20).padding(.vertical,9)
             if recent.isEmpty {
-                ContentUnavailableView("书架还是空的",systemImage:"books.vertical",description:Text("点右上角 + 导入 TXT，或去找书。"))
+                ContentUnavailableView("书架还是空的",systemImage:"books.vertical",description:Text("点右上角 + 导入 TXT 或书源。"))
             } else if !expanded {
                 showcase(recent).transition(.opacity.combined(with:.scale(scale:0.96)))
             } else {

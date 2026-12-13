@@ -1,13 +1,13 @@
-// Run from a git checkout before publishing. Check tracked files, never the user's library.
+// Inspect tracked files before publishing, or a freshly extracted source archive.
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const {execFileSync} = require("node:child_process");
 process.chdir(path.join(__dirname,".."));
-const files = execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(Boolean);
-const ids = ["1342","25192","25242"];
-const books = ids.map(id => "Reader/Books/"+id+".json");
-const expectedJSON = [...books,"Reader/Assets.xcassets/Contents.json","Reader/Assets.xcassets/AppIcon.appiconset/Contents.json"];
+const files = fs.existsSync(".git")
+  ? execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(Boolean)
+  : fs.readdirSync(".",{recursive:true}).filter(f=>!fs.lstatSync(f).isDirectory()).map(f=>f.split(path.sep).join("/"));
+const expectedJSON = ["Reader/Assets.xcassets/Contents.json","Reader/Assets.xcassets/AppIcon.appiconset/Contents.json"];
 const read = f => fs.readFileSync(f,"utf8");
 assert.deepEqual(files.filter(f=>/\.json$/i.test(f)).sort(),expectedJSON.sort(),"Unexpected JSON files");
 assert.deepEqual(files.filter(f=>/\.(tt[cf]|otf|woff2?)$/i.test(f)),["Reader/NotoSerifSC-Regular.otf"]);
@@ -25,14 +25,14 @@ for (const f of files) {
 const project = read("Folio.xcodeproj/project.pbxproj");
 const ios = read("Reader/Library.swift");
 const android = read("Android/assets/core.js");
-assert.deepEqual([...project.matchAll(/path = "Books\/(\d+)\.json"/g)].map(m=>m[1]).sort(),ids);
-assert.deepEqual([...ios.matchAll(/Book\(id:"(\d+)"/g)].map(m=>m[1]).sort(),ids);
-assert.deepEqual([...android.matchAll(/\['(\d+)','/g)].map(m=>m[1]).sort(),ids);
+assert(!project.includes("Books/") && !project.includes("DEVELOPMENT_TEAM"));
+assert(!read("Android/build.sh").includes("Reader/Books/"));
+for (const f of files) {
+  if (!f.startsWith("Vendor/SwiftSoup/Sources/")) assert(!/(^|\/)(books|sources|documents|library|readerfonts)\//i.test(f),f);
+  assert(!/\.(jpg|jpeg|epub|mobi|pdf|db|sqlite3|plist|cer|pfx)$/i.test(f),f);
+}
+assert(ios.includes("var books: [Book] = []"));
+assert(android.includes("{books:[],marks:{},history:[],days:{}"));
 assert(ios.includes("var sources: [Source] = []"));
 assert(read("Android/assets/main.js").includes("readLocal('user-sources.json'))||'[]'"));
-for (const book of books) {
-  const chapters = JSON.parse(read(book));
-  assert(chapters.length && chapters.every(c=>c.title && c.text && Object.keys(c).sort().join(",")==="text,title"),book);
-  assert(!/https?:\/\//i.test(read(book)),book);
-}
-console.log("Public tree OK:",files.length,"files, three text-only books and one font.");
+console.log("Public tree OK:",files.length,"files, zero books, zero sources, one open font.");

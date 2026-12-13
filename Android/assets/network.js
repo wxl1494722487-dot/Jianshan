@@ -212,7 +212,6 @@ const lists=new Map(),texts=new Map();
 async function catalog(b){
  const key=linkFile(b,'toc.json');if(lists.has(key))return lists.get(key);
  const task=(async()=>{
- if(b.kind==='builtin')return JSON.parse(await file('books/'+b.id+'.json'));
  let cache=await readLocal(key);if(cache)return JSON.parse(cache);
  if(!b.source)throw Error('本地书籍文件不存在');let a=await remoteList(b);if(!b.temporary)await save(key,JSON.stringify(a));return a
  })();lists.set(key,task);try{return await task}catch(e){lists.delete(key);throw e}

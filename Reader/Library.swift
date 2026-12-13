@@ -30,18 +30,12 @@ struct Book: Codable, Identifiable, Equatable {
     var offset = 0
     var progress: Double?
     var lastOpened = Date.distantPast
-
-    static let originals = [
-        Book(id:"25192",title:"浮生六记",author:"沈复",art:6),
-        Book(id:"25242",title:"野草",author:"鲁迅",art:7),
-        Book(id:"1342",title:"傲慢与偏见",author:"简·奥斯汀",art:8),
-    ]
 }
 enum Resources {
     static func url(_ name:String,_ ext:String) -> URL? {
         #if os(macOS)
         if let path = ProcessInfo.processInfo.environment["FOLIO_RESOURCES"] {
-            let dir = ext == "json" ? "Books/" : ext == "png" ? "Art/" : ""
+            let dir = ext == "png" ? "Art/" : ""
             let url = URL(fileURLWithPath:path).appendingPathComponent(dir+name+"."+ext)
             return FileManager.default.fileExists(atPath:url.path) ? url : nil
         }
@@ -98,7 +92,7 @@ enum Disk {
         try JSONEncoder().encode(value).write(to:folder.appendingPathComponent(name),options:.atomic)
     }
     static func load(_ book:Book) async throws -> [Chapter] {
-        let url = Resources.url(book.dataID,"json") ?? folder.appendingPathComponent(book.dataID)
+        let url = folder.appendingPathComponent(book.dataID)
         if !FileManager.default.fileExists(atPath:url.path), let source=book.source, let entry=book.entry {
             let fetched: [Chapter]
             if source.bookSourceUrl==nil {
@@ -131,7 +125,7 @@ enum Disk {
 
 @Observable @MainActor final class Library {
     struct State: Codable {
-        var books = Book.originals
+        var books: [Book] = []
         var sources: [Source] = []
     }
     @ObservationIgnored private var delayedRecord:Task<Void,Never>?
@@ -179,7 +173,12 @@ enum Disk {
         writable = !preview
         let url = Disk.folder.appendingPathComponent("library.json")
         if writable && FileManager.default.fileExists(atPath:url.path) {
-            do { state = try Disk.read(State.self,url) }
+            do {
+                var saved = try Disk.read(State.self,url)
+                // Previous built-in books used numeric IDs. Keep imported and replaced editions.
+                saved.books.removeAll { !$0.id.isEmpty && $0.id.allSatisfy(\.isNumber) && $0.edition==nil && $0.entry==nil }
+                state = saved
+            }
             catch { writable = false; message = "书架读取失败，已暂停写入以保护原数据。" }
         }
     }
@@ -395,7 +394,7 @@ extension Library {
     }
     func replace(_ book:Book,with entry:Entry,from source:Source) async throws -> String {
         guard jobs[book.dataID]==nil else { throw Issue("请先暂停下载") }
-        let before = (try? Disk.read([Chapter].self,Resources.url(book.dataID,"json") ?? Disk.folder.appendingPathComponent(book.dataID))) ?? []
+        let before = (try? Disk.read([Chapter].self,Disk.folder.appendingPathComponent(book.dataID))) ?? []
         let after = try await source.chapters(for:entry)
         guard !after.isEmpty else { throw Issue("新书源没有可读章节") }
         let name = before.indices.contains(book.chapter) ? before[book.chapter].title : ""

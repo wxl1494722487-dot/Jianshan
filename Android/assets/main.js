@@ -36,7 +36,7 @@ const progress=b=>b.progress?'已读 '+Math.floor(b.progress*100)+'%':'未读';
 function shelf(){
  app.classList.remove('collapsed');app.ontouchstart=app.ontouchmove=app.ontouchend=app.ontouchcancel=null;
  const a=db.books;hero=clamp(hero,0,Math.max(0,a.length-1));
- app.innerHTML=topbar('书架',ico('nav:1','search','找书')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':empty('书架暂无藏书')+btn('nav:1','去找书','primary wide'));
+ app.innerHTML=topbar('书架',ico('nav:1','search','找书')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':empty('书架还是空的')+btn('txt','导入本地 TXT','primary wide')+row('simport','导入书源','sources'));
  if(!a.length)return;
  const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
  app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
@@ -183,8 +183,7 @@ function find(){
  if(keyword&&!switchID)renderResults();else historyUI()
 }
 function historyUI(){
- $('results').innerHTML=(db.history.length?section('最近搜索',btn('clear','清空','sub'))+'<div class="wrap">'+db.history.map(t=>btn('term:'+encodeURIComponent(t),esc(t),'chip')).join('')+'</div>':'')+
- section('从这里开始')+original.map(b=>b.title).map(t=>row('term:'+encodeURIComponent(t),t,'search')).join('')
+ $('results').innerHTML=(db.history.length?section('最近搜索',btn('clear','清空','sub'))+'<div class="wrap">'+db.history.map(t=>btn('term:'+encodeURIComponent(t),esc(t),'chip')).join('')+'</div>':'');
 }
 actions.clear=()=>{db.history=[];persist();historyUI()};
 actions.term=t=>{$('query').value=decodeURIComponent(t);startSearch()};

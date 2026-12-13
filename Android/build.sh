@@ -13,10 +13,9 @@ for dep in "$api" "$aapt" "$d8" "$sig"; do
 done
 mkdir -p build
 work=$(mktemp -d "$PWD/build/job.XXXXXXXX")
-mkdir -p "$work"/{classes,dex,signer,pack/assets/{art,books}}
+mkdir -p "$work"/{classes,dex,signer,pack/assets/art}
 assets="$work/pack/assets"
 cp assets/{core.js,network.js,main.js,read.js,index.html,style.css} "$assets/"
-cp ../Reader/Books/{25192,25242,1342}.json "$assets/books/"
 cp ../Reader/Art/print[0-6].png "$assets/art/"
 cp ../Reader/NotoSerifSC-Regular.otf "$assets/song.otf"
 cp ../Reader/LICENSE "$assets/OFL.txt"

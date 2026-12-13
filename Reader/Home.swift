@@ -454,12 +454,6 @@ struct FindBooks:View {
                                 Button("清空") { history=Data() }.buttonStyle(.plain)
                             }
                         }
-                    } else {
-                    Section("从这里开始") {
-                        ForEach(["浮生六记","野草","傲慢与偏见"],id:\.self) { item in
-                            Button { input=item;submit() } label:{ Label(item,systemImage:"magnifyingglass") }.buttonStyle(.plain).padding(.vertical,7)
-                        }
-                    }
                     }
                 } else {
                     HStack {
@@ -470,7 +464,6 @@ struct FindBooks:View {
                     }
                     ForEach(local) { book in
                         Button {
-                            if !library.state.books.contains(where:{$0.id==book.id}) { library.state.books.append(book) }
                             library.open(book)
                         } label:{
                             HStack(spacing:14) {
@@ -527,7 +520,7 @@ struct FindBooks:View {
         guard !key.isEmpty else { query="";loading=false;return }
         let enabled=library.state.sources.filter(\.searchable)
         total=enabled.count
-        let books=library.state.books + Book.originals.filter { original in !library.state.books.contains { $0.id == original.id } }
+        let books=library.state.books
         let localBooks=books.filter { !$0.title.isEmpty && !key.isEmpty && ($0.title.normalizedTitle.contains(key) || $0.author.normalizedTitle==key) }
         let exact=localBooks.filter{$0.title.normalizedTitle==key}
         local=exact.isEmpty ? localBooks:exact
