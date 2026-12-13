@@ -3,7 +3,7 @@ const textures=[];
 const papers=[['明亮','#ffffff','#262829'],['书纸','#f6f0e3','#352f28'],['雾灰','#e6eaec','#253137'],['浅青','#e0ede6','#24392d'],['夜间','#191b1f','#bfc2c7']];
 const fonts=[['思源宋体','Song'],['系统字体','sans-serif'] ];
 const pages=$('pages'),paper=$('paper'),running=$('running'),folio=$('folio');
-let list=[],index=0,page=0,count=1,stride=0,nodes=[],bookText='',loading=false,ready=false,turnID=0,flowID=0,idleAt=0,lastTick=0,prevTheme=0;
+let list=[],index=0,page=0,count=1,stride=0,nodes=[],bookText='',loading=false,ready=false,turnID=0,flowID=0,idleAt=0,lastTick=0;
 let controlState='';
 function meter(){
  const keys=!!(current&&active&&ready&&menu.hidden&&!dialog&&pref.volume),hide=!!(current&&pref.hideStatus);
@@ -345,9 +345,16 @@ actions.nudge=(k,d)=>{
 actions.settings=()=>{optionTab=0;settings()};
 actions.fonts=()=>popup('fonts','正文字体',btn('fontImport',ic('plus')+'导入本地字体 · TTF / OTF','chip wide')+fonts.map(([n,f],i)=>btn('font:'+i,`<small>${esc(n)}</small><div style="font-family:${f}">行到水穷处，坐看云起时。</div>`,'fontoption wide '+(pref.font===i?'selected':''))).join(''));
 actions.font=async i=>{pref.font=+i;persist();closeSheet();showMenu(false);await flow(current.offset)};
-actions.texture=i=>{pref.wall=false;pref.texture=+i;if(pref.theme!==4)pref.dayPaper=prevTheme=pref.theme=1;persist();appearance();settings()};
-actions.theme=async i=>{pref.texture=0;pref.wall=false;if(pref.theme!==4)pref.dayPaper=prevTheme=pref.theme;pref.theme=+i;persist();appearance();settings();showMenu(true)};
-actions.night=()=>{if(pref.theme===4)pref.theme=prevTheme;else{pref.dayPaper=prevTheme=pref.theme;pref.theme=4}persist();appearance();showMenu(true)};
+actions.texture=i=>{pref.wall=false;pref.texture=+i;if(pref.theme!==4)pref.dayPaper=pref.theme=1;persist();appearance();settings()};
+function choosePaper(i){
+ if((pref.theme===4)!==(i===4))pref.readerNight=i===4;
+ if(pref.theme!==4)pref.dayPaper=pref.theme;
+ pref.theme=i;
+ if(i!==4)pref.dayPaper=i;
+ persist();appearance();showMenu(true)
+}
+actions.theme=i=>{pref.texture=0;pref.wall=false;choosePaper(+i);settings()};
+actions.night=()=>choosePaper(pref.theme===4?(pref.dayPaper||0):4);
 async function checkPicture(key){
  if(!/^paper[a-z0-9_-]+\.jpg$/i.test(key))throw Error('背景图片文件名无效');
  await new Promise((resolve,reject)=>{
@@ -381,7 +388,7 @@ async function pickWallpaper(json){
 actions.wall=()=>pickWallpaper(false);
 actions.wallJSON=()=>pickWallpaper(true);
 actions.wallToggle=async()=>{if(!pref.wall)await checkPicture(pref.picture);pref.wall=!pref.wall;persist();appearance();settings()};
-actions.default=()=>{Object.assign(pref,defaults);prevTheme=pref.dayPaper=0;persist();appearance();flow(current.offset);settings()};
+actions.default=()=>{Object.assign(pref,defaults);pref.dayPaper=0;delete pref.readerNight;appTheme();persist();flow(current.offset);settings()};
 function addFace(item){
  if(!/^font[0-9a-f-]+\.(otf|ttf)$/.test(item.key))throw Error('无效的字体文件');
  const family='Custom'+fonts.length;

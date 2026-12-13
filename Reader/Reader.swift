@@ -58,7 +58,10 @@ struct Reader:View {
         let last=Paper(rawValue:UserDefaults.standard.integer(forKey:"reader.dayPaper")) ?? .white
         let day=saved.paper == .night ? last:saved.paper
         _previousPaper=State(initialValue:day)
-        if let night { saved.paper=night ? .night:day }
+        // An explicit reader choice survives dismissal, relaunch and book changes.
+        if let dark = UserDefaults.standard.object(forKey:"reader.night") as? Bool ?? night {
+            saved.paper=dark ? .night:day
+        }
         _style = State(initialValue:saved)
     }
     private var title:String { chapters.indices.contains(index) ? chapters[index].title : book.title }
@@ -105,6 +108,9 @@ struct Reader:View {
         .onChange(of:scenePhase) { _,phase in if phase != .active { library.flushPosition() } }
         .onDisappear { library.flushPosition() }
         .onChange(of:style) { old,value in
+            if (old.paper == .night) != (value.paper == .night) {
+                UserDefaults.standard.set(value.paper == .night,forKey:"reader.night")
+            }
             let day=value.paper == .night ? old.paper:value.paper
             if day != .night { UserDefaults.standard.set(day.rawValue,forKey:"reader.dayPaper") }
             value.save()

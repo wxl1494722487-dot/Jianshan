@@ -21,7 +21,8 @@ function isDark(){
 function appTheme(){
  const dark=isDark();
  if(pref.theme!==4)pref.dayPaper=pref.theme;
- prevTheme=pref.dayPaper||0;pref.theme=dark?4:prevTheme;
+ // The shelf follows the app. Only the reader uses a manual night/day choice.
+ pref.theme=(pref.readerNight??dark)?4:(pref.dayPaper||0);
  if(current){appearance();if(!menu.hidden)showMenu(true);return}
  document.body.classList.toggle('night',dark);
  ReaderHost.theme(dark?'#11191e':'#ffffff',dark)
@@ -31,7 +32,7 @@ schemeQuery.addEventListener?.('change',systemChanged);
 const modes={system:'跟随系统',day:'日间',night:'夜间'};
 actions.more=()=>popup('more','书架设置',row('nav:3','书源管理','sources')+row('skin','外观','moon','<small>'+modes[pref.mode||'system']+'</small>'+ic('next'))+row('layout',db.list?'切换为网格':'切换为列表',db.list?'grid':'list'));
 actions.skin=()=>popup('skin','外观',Object.entries(modes).map(([key,title])=>row('mode:'+key,title,key==='night'?'moon':key==='day'?'sun':'clock',(pref.mode||'system')===key?ic('check'):'<span></span>')).join(''));
-actions.mode=mode=>{pref.mode=mode;appTheme();persist();closeSheet()};
+actions.mode=mode=>{pref.mode=mode;delete pref.readerNight;appTheme();persist();closeSheet()};
 const progress=b=>b.progress?'已读 '+Math.floor(b.progress*100)+'%':'未读';
 function shelf(){
  app.classList.remove('collapsed');app.ontouchstart=app.ontouchmove=app.ontouchend=app.ontouchcancel=null;

@@ -49,10 +49,40 @@ console.log('Testing packaged assets in',out);
  await tap("more");await tap("skin");await tap("mode:system");await p.emulateMedia({colorScheme:"dark"});await wait(250);
  assert(await p.evaluate(()=>document.body.classList.contains('night')));await p.emulateMedia({colorScheme:"light"});await wait(250);
  assert(await p.evaluate(()=>!document.body.classList.contains('night')));
+ // Explicit reading choices survive returning to a light shelf and restarting.
+ async function openTestBook(){
+  await tap("read:"+imported);await p.waitForFunction(()=>ready);await wait(300)
+ }
+ await openTestBook();await p.touchscreen.tap(180,330);await tap("night");await tap("exit");
+ assert(await p.evaluate(()=>!document.body.classList.contains("night")));
+ await openTestBook();assert(await p.evaluate(()=>pref.theme===4&&document.body.classList.contains("night")));
+ await p.reload();await p.waitForSelector(".rail");await openTestBook();
+ assert(await p.evaluate(()=>pref.theme===4&&document.body.classList.contains("night")));
+ await p.touchscreen.tap(180,330);await tap("night");await tap("exit");
+ await p.emulateMedia({colorScheme:"dark"});await wait(200);await openTestBook();
+ assert(await p.evaluate(()=>pref.theme===0&&!document.body.classList.contains("night")));
+ await p.touchscreen.tap(180,330);await tap("exit");await tap("more");await tap("skin");await tap("mode:system");
+ await openTestBook();assert(await p.evaluate(()=>pref.theme===4));
+ await p.touchscreen.tap(180,330);await tap("exit");await p.emulateMedia({colorScheme:"light"});await wait(300);
+ console.log("reader day and night persistence passed");
  await tap("fold");assert.equal(await p.locator(".tile").count(),1);await snap("expanded");await tap("fold");assert.equal(await p.evaluate(()=>sources.length),0);
  await tap("read:"+imported);await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);await wait(480);
  await p.evaluate(()=>{$('toast').hidden=true});await snap("reader");
  let c=await p.evaluate(()=>count);console.log('page count',c);assert(c>1);
+ // Skip the chapter opening and its naturally short final page.
+ const lines=await p.evaluate(()=>{
+ const box=pages.getBoundingClientRect(), rows=Array.from({length:count},()=>new Set());
+ const range=document.createRange();
+ for(const {node} of nodes){
+  range.selectNodeContents(node);
+  for(const r of range.getClientRects()){
+   if(r.width>0)rows[Math.floor((r.left-box.left+1)/stride)].add(Math.round(r.top-box.top))
+  }
+ }
+ return rows.slice(1,-1).map(ys=>[ys.size,Math.min(...ys),Math.max(...ys)])
+});
+ assert(lines.length>1&&lines[0][0]>0);
+ for(const line of lines)assert.deepStrictEqual(line,lines[0],"Uneven body page baselines");
  const phone=await p.context().newCDPSession(p);
  async function gesture(type,x){await phone.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x,y:335}]});await wait(30)}
  await gesture("touchStart",335);await gesture("touchMove",224);await gesture("touchMove",84);await gesture("touchEnd");await wait(400);assert.equal(await p.evaluate(()=>page),1);

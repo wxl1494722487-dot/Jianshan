@@ -315,7 +315,10 @@ struct Shelf: View {
                 Menu {
                     Button("书源管理",systemImage:"square.stack.3d.up",action:sources)
                     Menu("外观",systemImage:"circle.lefthalf.filled") {
-                        Picker("外观",selection:$mode) {
+                        Picker("外观",selection:Binding(get:{ mode },set:{ choice in
+                            UserDefaults.standard.removeObject(forKey:"reader.night")
+                            mode=choice
+                        })) {
                             ForEach(AppAppearance.allCases,id:\.self) { Text($0.title).tag($0) }
                         }
                     }
