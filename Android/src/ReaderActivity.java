@@ -40,6 +40,8 @@ public final class ReaderActivity extends Activity {
         view.setBackgroundColor(Color.rgb(248,249,252));
         root.setOnApplyWindowInsetsListener((v,in)->applyInsets(in));
         Window window=getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
         window.setStatusBarColor(Color.TRANSPARENT);
         if(Build.VERSION.SDK_INT>=29)window.setStatusBarContrastEnforced(false);
         if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false);
@@ -331,14 +333,21 @@ public final class ReaderActivity extends Activity {
         }
         @JavascriptInterface public int battery(){return ((BatteryManager)getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);}
         @JavascriptInterface public String encodeGB(String query)throws Exception{return URLEncoder.encode(query,"GB18030");}
-        @JavascriptInterface public void theme(String color,boolean dark){
+        @JavascriptInterface public void theme(String color,boolean dark){ paintWindow(color,dark,false); }
+        @JavascriptInterface public void shelfTheme(String color,boolean dark){ paintWindow(color,dark,true); }
+        private void paintWindow(String color,boolean dark,boolean shelf){
             runOnUiThread(()->{
                 if(view==null)return;
                 try {
-                    String requested=color+dark;
+                    String requested=color+dark+shelf;
                     if(requested.equals(windowTheme))return;
                     int bg=Color.parseColor(color);
-                    root.setBackgroundColor(bg);view.setBackgroundColor(bg);getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(bg);
+                    int bottom=shelf?(dark?0xff0b1218:0xfff7f9fc):bg;
+                    root.setBackgroundColor(bottom);
+                    view.setBackgroundColor(bg);
+                    getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bg));
+                    getWindow().setStatusBarColor(Color.TRANSPARENT);
+                    getWindow().setNavigationBarColor(bottom);
                     if(Build.VERSION.SDK_INT>=30){
                         WindowInsetsController bars=getWindow().getInsetsController();
                         int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;

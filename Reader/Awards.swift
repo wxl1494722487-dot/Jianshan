@@ -390,17 +390,22 @@ struct ShelfHonor:View {
     let awards:[BookHonor]
     var body:some View {
         if let first=awards.first {
-            HStack(spacing:5) {
-                Image(systemName:"trophy.fill").foregroundStyle(first.color)
-                Text(String(first.name.prefix(7))+(first.name.count>7 ? "…":"")).fontWeight(.semibold).lineLimit(1)
-                Text("第\(first.rank)名").fixedSize()
-                if awards.count>1 { Text("+\(awards.count-1)").fixedSize() }
-                if !first.citation.isEmpty {
-                    Text("·").foregroundStyle(.secondary)
-                    Text(first.citation).font(.system(size:12,design:.serif)).lineLimit(1)
-                        .foregroundStyle(Color.primary.opacity(0.76)).layoutPriority(-1)
+            let quote=first.citation.trimmingCharacters(in:.whitespacesAndNewlines)
+            VStack(spacing:7) {
+                HStack(spacing:5) {
+                    Image(systemName:"trophy.fill").foregroundStyle(first.color)
+                    Text(first.name).lineLimit(1)
+                    Text("第\(first.rank)名").fixedSize()
+                    if awards.count>1 { Text("+\(awards.count-1)").foregroundStyle(.secondary).fixedSize() }
+                }.font(.system(size:13,weight:.medium))
+                if !quote.isEmpty {
+                    HStack(spacing:0) {
+                        Text("“").fixedSize()
+                        Text(quote).lineLimit(1)
+                        Text("”").fixedSize()
+                    }.font(.system(size:14,design:.serif)).foregroundStyle(Color.primary.opacity(0.74))
                 }
-            }.font(.system(size:12)).padding(.horizontal,24).frame(height:24)
+            }.padding(.horizontal,32).contentShape(Rectangle())
         }
     }
 }

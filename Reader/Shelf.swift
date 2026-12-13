@@ -214,12 +214,23 @@ struct BookRail:View {
             }.frame(height:width*1.44+60)
             .accessibilityElement(children:.ignore).accessibilityLabel("选书，\(book.title)")
             .accessibilityAdjustableAction { direction in settle(selection + (direction == .increment ? 1:-1)) }
-            Text(book.title).font(.system(size:25,weight:.semibold,design:.serif)).lineLimit(1).padding(.horizontal,28)
-                .contentTransition(.opacity).padding(.top,awards.isEmpty ? 0:-12)
-            Text((book.author.isEmpty ? "未知作者":book.author) + (book.progress.map { "   ·   已读 \(Int($0*100))%" } ?? ""))
-                .font(.system(size:13)).foregroundStyle(.secondary).lineLimit(1).padding(.top,6)
+            let fraction = min(1,max(0,book.progress ?? 0))
+            HStack(spacing:9) {
+                Text(book.title).font(.system(size:25,weight:.semibold,design:.serif))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                ZStack {
+                    Circle().stroke(Color.primary.opacity(0.15),lineWidth:2)
+                    if fraction>0 {
+                        Circle().trim(from:0,to:CGFloat(fraction))
+                            .stroke(Color.primary.opacity(0.78),style:StrokeStyle(lineWidth:2,lineCap:.round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                }.frame(width:16,height:16).accessibilityElement()
+                    .accessibilityLabel("阅读进度").accessibilityValue("\(Int(fraction*100))%")
+            }.padding(.horizontal,26).contentTransition(.opacity)
             if !awards.isEmpty {
-                Button { library.details=book } label:{ ShelfHonor(awards:awards) }.buttonStyle(.plain)
+                Button { library.details=book } label:{ ShelfHonor(awards:awards) }
+                    .buttonStyle(.plain).padding(.top,10)
             }
             HStack(spacing:10) {
             Button { library.open(book) } label:{
@@ -231,13 +242,13 @@ struct BookRail:View {
             Button { library.details=book } label:{
                 ShelfGlyph("ellipsis").frame(width:45,height:45).contentShape(Circle())
             }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("书籍详情、封面、换源和下载")
-            }.glassGroup().padding(.top,awards.isEmpty ? 16:9)
+            }.glassGroup().padding(.top,awards.isEmpty ? 24:19)
             HStack(spacing:5) {
                 if books.count>9 { Text("\(center+1) / \(books.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 else { ForEach(books.indices,id:\.self) { i in
                     Capsule().fill(Color.primary.opacity(i==center ? 0.68:0.17)).frame(width:i==center ? 15:4,height:4)
                 } }
-            }.padding(.top,awards.isEmpty ? 17:12)
+            }.padding(.top,16)
         }.sensoryFeedback(.selection,trigger:center)
     }
     func settle(_ n:Int) {
@@ -299,14 +310,17 @@ struct Shelf: View {
     private func showcase(_ books:[Book])->some View {
         GeometryReader { g in
             let available=max(0,g.size.height-86)
-            let width=max(94,min(252,g.size.width*0.54,(available-300)/1.44))
+            let hasAwards = library.state.awards?.contains { !$0.entries.isEmpty } == true
+            // Keep the rail height stable when swiping between winners and other books.
+            let reserve: CGFloat = hasAwards ? 326:284
+            let width=max(94,min(252,g.size.width*0.54,(available-reserve)/1.44))
             let showcase=VStack(spacing:0) {
                 Spacer(minLength:3)
                 BookRail(books:books,selection:$rail,width:width,reveal:{fold(true)})
                 Spacer(minLength:14)
                 foldButton.padding(.bottom,12)
             }.frame(minHeight:available).frame(maxWidth:.infinity).contentShape(Rectangle())
-            if available<416 {
+            if available<reserve+136 {
                 ScrollView { showcase }.scrollIndicators(.hidden).padding(.bottom,80)
             } else { showcase.frame(height:available) }
         }.contentShape(Rectangle())

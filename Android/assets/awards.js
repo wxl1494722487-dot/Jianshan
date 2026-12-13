@@ -167,7 +167,10 @@ function awardBadge(b){
 function awardTeaser(b){
  const all=bookHonors(b),first=all[0];
  if(!first)return '';
- return btn('info:'+b.id,'<span class="medal'+first.rank+'">'+ic('trophy')+'</span><b class="cut">'+esc(first.name)+'</b><span>第'+first.rank+'名</span>'+(all.length>1?'<span>+'+(all.length-1)+'</span>':'')+(first.citation?'<span class="cut">· '+esc(first.citation)+'</span>':''),'honorTeaser')
+ const text=first.citation?.trim();
+ const quote=text?'<span class="honorQuote">“<span class="cut">'+esc(text)+'</span>”</span>':'';
+ const rank='<span class="honorRank"><span class="medal'+first.rank+'">'+ic('trophy')+'</span><b class="cut">'+esc(first.name)+'</b><span>第'+first.rank+'名</span>'+(all.length>1?'<span>+'+(all.length-1)+'</span>':'')+'</span>';
+ return btn('info:'+b.id,rank+quote,'honorTeaser')
 }
 function awardDetails(b){
  return bookHonors(b).map(item=>'<div class="honorDetail"><div class="flex"><span class="medal'+item.rank+'">'+ic('trophy')+'</span><b class="grow">'+esc(item.name)+'</b>第 '+item.rank+' 名</div>'+(item.citation?'<p>'+esc(item.citation)+'</p>':'')+'</div>').join('')

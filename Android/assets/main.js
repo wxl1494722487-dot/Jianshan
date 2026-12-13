@@ -8,6 +8,7 @@ function navigate(n){
  if(n===0&&tab!==0)folded=true;
  if(tab===1&&n!==1){round++;searching=false;switchID=null}
  app.classList.remove('collapsed');document.body.classList.remove('onShelf','awards');tab=n;
+ if(!current&&(n!==0||!db.books.length))ReaderHost.theme(isDark()?'#11191e':'#ffffff',isDark());
  dock.hidden=n===1||n===3;
  dock.innerHTML=dock.hidden?'':tabs.map(([t,i,k])=>btn('nav:'+k,ic(i)+t,k===tab?'on':'')).join('');
  [shelf,find,statistics,manage,awards][tab]();scrollTo(0,0)
@@ -18,6 +19,18 @@ const schemeQuery=matchMedia('(prefers-color-scheme: dark)');
 function isDark(){
  return pref.mode==='night'||(pref.mode!=='day'&&(ReaderHost.systemDark?.()??schemeQuery.matches))
 }
+// Paint a continuous color across the WebView and any exposed window behind the cutout.
+function shelfTint(aura){
+ const style=document.body.style;
+ if(aura)style.setProperty('--aura',aura);
+ const color=style.getPropertyValue('--aura')||'#509e9c',dark=isDark();
+ const rgb=color[0]==='#'?color.slice(1).match(/../g).map(s=>parseInt(s,16)):color.match(/[0-9]+/g).map(Number);
+ const base=dark?[11,21,29]:[255,255,255],weight=dark ? .20 : .32;
+ const sky='#'+base.map((v,i)=>Math.round(v+(rgb[i]-v)*weight).toString(16).padStart(2,'0')).join('');
+ style.setProperty('--sky',sky);
+ if(ReaderHost.shelfTheme)ReaderHost.shelfTheme(sky,dark);
+ else ReaderHost.theme(sky,dark)
+}
 function appTheme(){
  const dark=isDark();
  if(pref.theme!==4)pref.dayPaper=pref.theme;
@@ -25,7 +38,8 @@ function appTheme(){
  pref.theme=(pref.readerNight??dark)?4:(pref.dayPaper||0);
  if(current){appearance();if(!menu.hidden)showMenu(true);return}
  document.body.classList.toggle('night',dark);
- ReaderHost.theme(dark?'#11191e':'#ffffff',dark)
+ if(document.body.classList.contains('onShelf'))shelfTint();
+ else ReaderHost.theme(dark?'#11191e':'#ffffff',dark)
 }
 function systemChanged(){if(!pref.mode||pref.mode==='system')appTheme()}
 schemeQuery.addEventListener?.('change',systemChanged);
@@ -42,7 +56,7 @@ function shelf(){
  const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
  app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
  (db.list?a.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+a.map(b=>btn('read:'+b.id,cover(b)+awardBadge(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
- document.body.classList.add('onShelf');
+ document.body.classList.add('onShelf');shelfTint();
  app.classList.toggle('collapsed',folded);
  if(folded){heroView();wireRail()}
  else {
@@ -123,14 +137,16 @@ function heroView(direction=0){
   }
   const key=item.photo||item.autoPhoto;
   prepareColor(item).then(color=>{
-   if(!d&&root.isConnected&&tab===0&&db.books[hero]===item&&(item.photo||item.autoPhoto)===key)
-    document.body.style.setProperty('--aura',color)
+   if(!d&&!current&&root.isConnected&&tab===0&&db.books[hero]===item&&(item.photo||item.autoPhoto)===key)
+    shelfTint(color)
   })
  }
  positionBooks(rail,0,!!direction);
  const teaser=awardTeaser(b);
- root.lastElementChild.classList.toggle('hasHonor',!!teaser);
- root.lastElementChild.innerHTML=`<h2 class="cut">${esc(b.title)}</h2><div class="sub cut">${esc(b.author||'未知作者')}${b.progress?'　·　'+progress(b):''}</div>${teaser}
+ const percent=clamp((Number(b.progress)||0)*100,0,100);
+ root.classList.toggle('withAwards',db.awards?.some(g=>Object.keys(g.entries).length)??false);
+ root.lastElementChild.innerHTML=`<div class="heroTitle"><h2 class="cut">${esc(b.title)}</h2>
+ <svg class="readRing" viewBox="0 0 20 20" role="img" aria-label="已读 ${Math.floor(percent)}%"><circle cx="10" cy="10" r="8" opacity=".16"/><circle cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="${percent} 100" transform="rotate(-90 10 10)"/></svg></div>${teaser}
  <div class="flex">${btn('read:'+b.id,ic('book')+(b.progress?'继续阅读':'开始阅读'),'glass pill')}${ico('info:'+b.id,'more','书籍管理','glass')}</div>
  <div class="dots">${a.length>9?(hero+1)+' / '+a.length:a.map((_,i)=>'<i class="'+(hero===i?'active':'')+'"></i>').join('')}</div>`
 }

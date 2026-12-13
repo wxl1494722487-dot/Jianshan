@@ -197,7 +197,16 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(()=>chosenGroup().entries[3]?.citation==='另一段颁奖词'&&chosenGroup().entries[1]?.citation==='山川辽阔，文字有光。'&&chosenGroup().limit===10));
  await tap('awardSlot:2');await tap('prizeScope:1');assert(await p.locator('#prizeList .rowbook').count()>0);await tap('dismiss');
  await tap('nav:0');assert.equal(await p.locator('.honorTeaser').count(),1);
- await snap('awarded-book');await p.locator('.honorTeaser').tap();assert((await p.locator('.honorDetail').innerText()).includes('山川辽阔'));await tap('dismiss');
+ await p.evaluate(()=>readerInsets(0,40,0,0));
+ await wait(350);
+ assert(await p.evaluate(()=>{
+  const c=document.querySelector('.caption'),rank=c.querySelector('.honorRank'),quote=c.querySelector('.honorQuote');
+  return c.querySelector('.readRing')&&!c.querySelector('.sub')&&/^“.*山川辽阔.*”$/.test(quote.textContent)
+    &&quote.getBoundingClientRect().top>rank.getBoundingClientRect().bottom
+    &&document.querySelector('.top').getBoundingClientRect().top>=40
+    &&document.querySelector('.bottomFold').getBoundingClientRect().bottom<=document.querySelector('nav').getBoundingClientRect().top
+ }));
+ await snap('awarded-book');await p.evaluate(()=>readerInsets(0,0,0,0));await p.locator('.honorTeaser').tap();assert((await p.locator('.honorDetail').innerText()).includes('山川辽阔'));await tap('dismiss');
  await tap('nav:2');assert.equal(await p.locator('#heatGrid button').count(),365);
  await p.locator('#heatGrid button').last().tap();assert(await p.evaluate(()=>dayFilter===dateID(new Date())));await snap('heat-day');
  await tap('nav:4');await tap('awardGroup:edit');await tap('deleteGroup');await tap('confirmGroup');
