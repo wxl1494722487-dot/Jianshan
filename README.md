@@ -1,0 +1,59 @@
+<p align="center"><img src="Reader/Assets.xcassets/AppIcon.appiconset/Icon.png" width="90" alt="见山"></p>
+
+# 见山 · Jianshan
+
+一款为 iPhone 和 Android 手机设计的本地阅读器。翻开一本书，左右滑动翻页，轻点中央调出阅读菜单。书架、进度、书签和阅读统计保存在本机，无需注册。
+
+<p align="center">
+  <img src="docs/shelf.png" width="31%" alt="三本书的书架">
+  <img src="docs/reader.png" width="31%" alt="浮生六记正文">
+  <img src="docs/toc.png" width="31%" alt="目录与书签">
+</p>
+
+上图为 Android 版在手机尺寸浏览器中的界面预览。
+
+## 开始阅读
+
+- 自带沈复《浮生六记》、鲁迅《野草》和 Jane Austen 的《傲慢与偏见》英文原文。三本书均可离线打开。
+- 点击书架右上角的加号导入 TXT。长按书封管理书籍。
+- 阅读菜单支持书签、目录、字号、字距、行距、边距、日夜模式和自选图片背景。
+- 在统计页查看每天及每本书的阅读时间。计时会在应用进入后台或长时间无翻页时暂停。
+- 书架与进度不会在两个平台之间自动同步。卸载前请自行保留原文件。
+
+## 联网与隐私
+
+**初始书源为零**。未导入书源时，找书只在本地检索。[查看首次打开的书源页](docs/sources.png)
+
+可通过文件或 HTTPS 链接导入个人有权使用的 JSON 书目或兼容规则。使用链接导入会访问该网址。联网搜索会向启用的站点发送搜索词，加载详情、封面或正文时会请求相应地址。应用不执行书源内嵌的 JavaScript。只导入可信数据，并遵守相应网站的使用条款与内容授权。
+
+本仓库不托管书源列表，也不提供在线书目服务。请勿在议题、截图或合并请求中上传私人书架、凭据、第三方书源或无权分发的文本。
+
+## 构建
+
+### iOS
+
+使用 Xcode 26 或更新版本，安装 iOS 平台支持及对应的模拟器运行时。最低系统为 iOS 17。
+
+1. 打开 `Folio.xcodeproj`，选择 **Folio**。SwiftSoup 使用仓库内的本地 Swift 包。
+2. 选择模拟器运行。安装到 iPhone 时，请使用自己的开发团队和可用的 Bundle Identifier。
+
+### Android
+
+支持 Android 8.0 及以上，请保持 Android System WebView 更新。界面由本地 HTML、CSS 和 JavaScript 渲染，Java 层处理文件、联网与系统交互。
+
+构建需要 macOS 或 Linux、JDK 17 或更新版本、Android SDK Platform 35、Build Tools 35.0.0、OpenSSL 和 zip。将 `ANDROID_HOME` 指向 SDK 目录。在仓库根目录运行
+
+```sh
+bash Android/build.sh
+```
+
+输出为 `Android/build/Jianshan.apk`。首次构建会在仓库外的 `~/.android/jianshan-open` 生成本地开发签名。请保管好该目录，勿将密钥或密码提交到版本库。可用 `BUILD_TOOLS` 指定其他兼容版工具目录。
+
+## 检查
+
+- 在仓库根目录运行 `node Tools/check-public.cjs` 检查书目、预置地址和跟踪文件。支持 Node.js 18 及以上。
+- 构建 APK 后，如已安装 Playwright、Chromium 与 unzip，进入 `Android` 运行 `node qa.cjs`。测试从 APK 解包界面和数据，模拟系统接口并阻止外部请求。实际设备上的文件选择及系统交互仍需真机验证。
+
+## 许可
+
+原创代码和自绘图形采用 [MIT 许可](LICENSE)。三本书的正文、字库与 SwiftSoup 分别见[内容来源与第三方许可](NOTICE.md)。

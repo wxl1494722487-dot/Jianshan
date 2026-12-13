@@ -1,0 +1,62 @@
+const {chromium}=require("playwright"),fs=require("fs"),assert=require("assert"),path=require("path");
+const out=fs.mkdtempSync(path.join(require('os').tmpdir(),'jianshan-qa-')),pack=out+"/assets";
+require('child_process').execFileSync('unzip',['-q','build/Jianshan.apk','assets/*','-d',out]);
+console.log('Testing packaged assets in',out);
+(async()=>{
+ let b=await chromium.launch({headless:true}),p=await b.newPage({viewport:{width:393,height:818},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+ p.setDefaultTimeout(6000);
+ const errors=[],files={};
+ p.on("pageerror",e=>{console.error(e);errors.push(e.message)});
+ p.on("console",m=>{if(m.type()==="warning")console.warn(m.text().slice(0,160))});
+ try{
+ await p.route("**/*",async route=>{
+ let u=new URL(route.request().url()),key=u.pathname.slice(1);
+ if(u.hostname!=="appassets.androidplatform.net")return route.abort();
+ if(key.startsWith('data/'))return route.fulfill({status:files[key.slice(5)]?200:404,body:files[key.slice(5)]||""});
+ let file=pack+'/'+key;
+ if(!fs.existsSync(file))return route.fulfill({status:404});
+ return route.fulfill({path:file})
+ });
+ await p.exposeFunction('port',async(op,raw)=>{
+ let o=JSON.parse(raw);
+ if(op==='write'){files[o.key]=o.value;return ''}
+ if(op==='pick'){if(o.kind==='txt')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n南山有云。\n第二章 暮\n青山苍苍。'});
+ if(o.kind.endsWith('.jpg')){files[o.kind]=fs.readFileSync(pack+'/art/print2.png');return o.kind}}
+ if(op==='get'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
+ return ''
+ });
+ await p.addInitScript(()=>window.ReaderHost={battery:()=>82,theme:()=>{},encodeGB:encodeURIComponent,call:(id,op,raw)=>window.port(op,raw).then(t=>window.receive(id,t,null,false)).catch(e=>window.receive(id,'',e.message,false))});
+ const url="https://appassets.androidplatform.net/index.html";
+ await p.goto(url);const wait=ms=>p.waitForTimeout(ms);
+ const tap=async a=>{await p.locator('[data-a="'+a+'"]:visible').first().tap();await wait(130)};
+ async function snap(n){await p.evaluate(()=>document.fonts.ready);await wait(250);await p.screenshot({path:out+'/'+n+'.png'})}
+ await p.waitForSelector('.tile');assert.equal(await p.locator(".tile").count(),3);await snap("shelf");assert.equal(await p.evaluate(()=>sources.length),0);
+ await tap("read:25192");await p.waitForSelector('#pages p');await wait(480);
+ await p.evaluate(()=>{$('toast').hidden=true});await snap("reader");
+ let c=await p.evaluate(()=>count);console.log('page count',c);assert(c>1);
+ const phone=await p.context().newCDPSession(p);
+ async function gesture(type,x){await phone.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x,y:335}]});await wait(30)}
+ await gesture("touchStart",335);await gesture("touchMove",224);await gesture("touchMove",84);await gesture("touchEnd");await wait(400);assert.equal(await p.evaluate(()=>page),1);
+ await p.touchscreen.tap(182,338);await tap("bookmark");await snap('menu');await tap("toc");await snap('toc');await tap("toc:1");await snap("marks");await tap('dismiss');
+ await tap("night");assert.equal(await p.evaluate(()=>pref.theme),4);await tap("night");
+ await tap("settings");await tap("wall");await wait(300);
+ assert(await p.evaluate(()=>pref.wall&&reader.style.backgroundImage.includes('paper')));await snap('wall');
+ await tap("wallToggle");await tap("fonts");await snap("fonts");await tap("font:1");await wait(480);
+ assert(await p.evaluate(()=>pref.font===1&&document.fonts.check("19px Song")));
+ await p.touchscreen.tap(185,335);await tap("toc");await p.locator('#sheet [data-a="jump:1"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),1);
+ await p.touchscreen.tap(190,330);await tap("toc");await tap("toc:1");await p.locator('[data-a^="jump:0:"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),0);
+ await p.touchscreen.tap(190,330);await tap("exit");
+ await tap("nav:2");await snap("stats");await tap("nav:3");await snap('sources');assert.equal(await p.evaluate(()=>sources.length),0);await tap("nav:0");await tap("add");await tap("txt");await wait(500);
+ assert.equal(await p.evaluate(()=>current.title),'长卷');await p.touchscreen.tap(180,330);await tap("exit");
+ await tap("nav:1");await tap("term:"+encodeURIComponent("浮生六记"));await wait(500);
+ assert(await p.evaluate(()=>!sources.length&&localBooks.length===1&&localBooks[0].id==="25192"));
+ await p.reload();await p.waitForSelector('.tile');
+ assert(await p.evaluate(()=>!sources.length&&db.books.length===4&&db.history.includes("浮生六记")&&db.marks["25192"].length===1&&Object.keys(db.days).length>0));
+ for(let id of ["1342","25242"]){
+  await tap("read:"+id); await p.waitForSelector('#pages p');await wait(500);
+  assert(await p.evaluate(()=>ready&&count>=1));
+  await p.touchscreen.tap(180,330);await tap("exit");
+ }
+ assert.equal(errors.length,0);console.log("PASS");
+ }finally{await b.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

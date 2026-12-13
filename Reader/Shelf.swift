@@ -1,0 +1,271 @@
+import SwiftUI
+import ImageIO
+
+extension Color {
+    static let accentInk = Color(red:0.105,green:0.445,blue:0.952)
+    init(hex:Int) { self.init(red:Double(hex>>16)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255) }
+}
+struct Cover: View {
+    let book: Book
+    var body: some View {
+        Color.clear.aspectRatio(0.694,contentMode:.fit)
+            .overlay {
+                GeometryReader { g in
+                    let width = g.size.width
+                    ZStack {
+                        if let name = book.coverFile,
+                           let source = CGImageSourceCreateWithURL(Disk.folder.appendingPathComponent(name) as CFURL,nil),
+                           let image = CGImageSourceCreateImageAtIndex(source,0,nil) {
+                            Image(decorative:image,scale:1).resizable().scaledToFill()
+                                .frame(width:width,height:g.size.height).clipped()
+                        } else if book.art >= 7 { modern(width) }
+                        else {
+                            if let url = Resources.url("print\(book.art)","png"),
+                               let image = CGImageSourceCreateWithURL(url as CFURL,nil),
+                               let art = CGImageSourceCreateImageAtIndex(image,0,nil) {
+                                Image(decorative:art,scale:1).resizable()
+                            }
+                            let light = [1,3].contains(book.art)
+                            VStack(alignment:.trailing,spacing:width*0.045) {
+                                let vertical = [3,4,6].contains(book.art) && book.title.count<7
+                                Text(vertical ? book.title.map(String.init).joined(separator:"\n") : book.title)
+                                    .font(.custom("NotoSerifSC-Regular",size:width*(vertical ? (book.title.count > 4 ? 0.138:0.161) : 0.163)))
+                                    .fontWeight(.semibold).lineLimit(vertical ? 6:3).minimumScaleFactor(0.6)
+                                    .multilineTextAlignment(.center)
+                                if !vertical {
+                                    Text(book.author).font(.system(size:width*0.074)).tracking(width*0.015).lineLimit(1)
+                                } else {
+                                    RoundedRectangle(cornerRadius:1).fill(Color(hex:light ? 0xEFD69B:0xB34128))
+                                        .frame(width:width*0.07,height:width*0.092).padding(.trailing,width*0.065)
+                                }
+                            }
+                            .foregroundStyle(Color(hex:light ? 0xFAEACF:0x242728))
+                            .padding(.horizontal,width*0.137).padding(.top,width*0.11)
+                            .shadow(color:book.art==3 ? .black.opacity(0.6):.clear,radius:1)
+                            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:[3,4,6].contains(book.art) ? .topTrailing:.top)
+                        }
+                        LinearGradient(stops:[.init(color:.black.opacity(0.24),location:0),.init(color:.white.opacity(0.18),location:0.022),.init(color:.black.opacity(0.11),location:0.044),.init(color:.clear,location:0.072)],startPoint:.leading,endPoint:.trailing)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius:3))
+            .overlay(RoundedRectangle(cornerRadius:3).stroke(.black.opacity(0.06),lineWidth:0.5))
+            .shadow(color:.black.opacity(0.13),radius:3,x:0,y:2)
+            .accessibilityHidden(true)
+    }
+    @ViewBuilder func modern(_ w:CGFloat) -> some View {
+        switch book.art {
+        case 7:
+            Color(hex:0xEA532D)
+            Canvas { context,size in
+                for i in 1...44 {
+                    let t = CGFloat(i)/44
+                    var path = Path()
+                    path.move(to:.init(x:w*t,y:w*1.5))
+                    path.addQuadCurve(to:.init(x:w*(t-0.15),y:w*(0.86+0.18*sin(t*9))),control:.init(x:w*(t+0.34),y:w*(1.14+t*0.45)))
+                    context.stroke(path,with:.color(Color(hex:0x151718)),lineWidth:w*0.014)
+                }
+            }
+            Text("野 草").font(.system(size:w*0.29,weight:.black)).foregroundStyle(.black).offset(y:-w*0.39)
+            Text("鲁  迅").font(.system(size:w*0.082,weight:.bold)).foregroundStyle(.black).offset(y:-w*0.156)
+        case 8:
+            Color(hex:0xF6DACC)
+            ForEach(0..<22,id:\.self) { i in
+                Ellipse().stroke(Color(hex:0x87384C),lineWidth:w*0.009)
+                    .frame(width:w*0.33,height:w*0.86).rotationEffect(.degrees(Double(i)*8.182)).offset(y:w*0.28)
+            }
+            Text("Pride and\nPrejudice").font(.custom("Baskerville-Bold",size:w*0.165))
+                .multilineTextAlignment(.center).foregroundStyle(Color(hex:0x502539)).offset(y:-w*0.4)
+        default:
+            Color(hex:0x3765B5)
+            ForEach(0..<13,id:\.self) { i in
+                RoundedRectangle(cornerRadius:w*0.09).stroke(.white.opacity(0.8),lineWidth:w*0.008)
+                    .frame(width:w*(1.24-CGFloat(i)*0.086),height:w*(1.24-CGFloat(i)*0.086))
+                    .rotationEffect(.degrees(Double(i)*6)).offset(y:w*0.42)
+            }
+            Text(book.title).lineLimit(2).minimumScaleFactor(0.6).font(.system(size:w*0.15,weight:.bold)).foregroundStyle(.white).offset(y:-w*0.41)
+        }
+    }
+}
+
+extension Book {
+    var hue:Color {
+        Color(hex:[0x6787BE,0x267597,0xCE9146,0xC36151,0x7A9ABC,0xD98E49,0x6D9EAB,0xED7954,0xD9829C,0x537AD4][min(9,max(0,art))])
+    }
+}
+struct BookRail:View {
+    @Environment(Library.self) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    let books:[Book]
+    @Binding var selection:Int
+    @State private var displacement:CGFloat = 0
+    private let step:CGFloat = 163
+    func resolved(_ n:Int)->Int { (n % books.count + books.count) % books.count }
+    func tile(_ n:Int)->some View {
+        let delta = CGFloat(n-selection) + displacement/step
+        let distance:CGFloat = min(1,abs(delta))
+        let angle:Double = reduce ? 0.0 : -Double(max(-1,min(delta,1)))*29
+        return Cover(book:books[resolved(n)])
+            .frame(width:144,height:208)
+            .shadow(color:Color.black.opacity(0.17),radius:13,x:0,y:11)
+            .scaleEffect(CGFloat(1)-0.22*distance)
+            .rotation3DEffect(.degrees(angle),axis:(x:0,y:1,z:0),perspective:0.44)
+            .opacity(1-Double(distance)*0.31)
+            .offset(x:step*delta,y:distance*6)
+            .zIndex(3-Double(abs(delta)))
+    }
+    var body:some View {
+        let center = resolved(selection)
+        let book = books[center]
+        VStack(spacing:0) {
+            GeometryReader { proxy in
+                ZStack {
+                    ForEach((selection-2)..<(selection+3),id:\.self) { n in
+                        if books.count>1 || n==selection { tile(n) }
+                    }
+                }.frame(width:proxy.size.width,height:proxy.size.height)
+                .contentShape(Rectangle())
+                .onTapGesture { p in
+                    let dx = p.x-proxy.size.width/2
+                    if abs(dx)<82 { library.open(book) }
+                    else { settle(selection+(dx>0 ? 1:-1)) }
+                }
+                .simultaneousGesture(DragGesture(minimumDistance:9).onChanged { gesture in
+                    let dx = gesture.translation.width
+                    if abs(dx)>abs(gesture.translation.height) {
+                        let end = books.count==1
+                        displacement = min(step*1.1,max(-step*1.1,dx*(end ? 0.22 : 1)))
+                    }
+                }.onEnded { gesture in
+                    let dx = gesture.predictedEndTranslation.width
+                    let change = abs(dx)>41 && abs(displacement)>6
+                    settle(selection + (change ? (dx<0 ? 1:-1):0))
+                })
+            }.frame(height:248)
+            .accessibilityElement(children:.ignore).accessibilityLabel("选书，\(book.title)")
+            .accessibilityAdjustableAction { direction in settle(selection + (direction == .increment ? 1:-1)) }
+            Text(book.title).font(.system(size:22,weight:.semibold)).lineLimit(1).padding(.horizontal,28)
+                .contentTransition(.opacity)
+            Text((book.author.isEmpty ? "未知作者":book.author) + (book.progress.map { "   ·   已读 \(Int($0*100))%" } ?? ""))
+                .font(.system(size:13)).foregroundStyle(.secondary).lineLimit(1).padding(.top,6)
+            HStack(spacing:10) {
+            Button { library.open(book) } label:{
+                HStack(spacing:7) {
+                    Image(systemName:"book.fill").font(.system(size:15))
+                    Text(book.progress == nil ? "开始阅读":"继续阅读").font(.system(size:15,weight:.semibold))
+                }.frame(width:142,height:45).foregroundStyle(.primary).contentShape(Capsule())
+            }.buttonStyle(.plain).crystal(Capsule(),press:true)
+            Button { library.details=book } label:{
+                Image(systemName:"ellipsis").frame(width:45,height:45).contentShape(Circle())
+            }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("书籍详情、封面、换源和下载")
+            }.glassGroup().padding(.top,16)
+            HStack(spacing:5) {
+                ForEach(books.indices,id:\.self) { i in
+                    Capsule().fill(Color.primary.opacity(i==center ? 0.68:0.17)).frame(width:i==center ? 15:4,height:4)
+                }
+            }.padding(.top,17)
+        }.sensoryFeedback(.selection,trigger:center)
+    }
+    func settle(_ n:Int) {
+        withAnimation(reduce ? nil:.spring(duration:0.44,bounce:0.16)) {
+            displacement=0
+            selection = books.count>1 ? n:0
+        }
+    }
+}
+
+struct Shelf: View {
+    @Environment(Library.self) private var library
+    @AppStorage("listMode") private var list = false
+    @State private var remove: Book?
+    @State private var order = 0
+    @State private var rail = 0
+    @Environment(\.colorScheme) private var scheme
+    let find: ()->Void
+    let add: ()->Void
+    var sorted: [Book] {
+        let books = library.state.books
+        switch order {
+        case 1: return books.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case 2: return books
+        default: return books.sorted { $0.lastOpened > $1.lastOpened }
+        }
+    }
+    var body: some View {
+        let recent = Array(library.state.books.sorted { $0.lastOpened > $1.lastOpened }.prefix(9))
+        let tint = recent.isEmpty ? Color.accentInk:recent[(rail % recent.count + recent.count)%recent.count].hue
+        VStack(spacing:0) {
+            HStack(spacing:0) {
+                Text("书架").font(.system(size:30,weight:.bold))
+                Spacer()
+                HStack(spacing:12) {
+                Button(action:find) { Image(systemName:"magnifyingglass").frame(width:44,height:46) }.accessibilityLabel("找书").crystal(Circle(),press:true)
+                HStack(spacing:2) {
+                Button(action:add) { Image(systemName:"plus").frame(width:40,height:46) }.accessibilityLabel("导入 TXT")
+                Menu {
+                    Picker("排序",selection:$order) {
+                        Text("最近阅读").tag(0); Text("书名").tag(1); Text("加入顺序").tag(2)
+                    }
+                    Button(list ? "切换为网格":"切换为列表",systemImage:list ? "square.grid.2x2":"list.bullet") { list.toggle() }
+                } label: { Image(systemName:"ellipsis").frame(width:40,height:44) }
+                #if os(macOS)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                #endif
+                .fixedSize().tint(.primary).accessibilityLabel("书架设置")
+                }.padding(.horizontal,4).crystal(Capsule(),press:true)
+                }.glassGroup()
+            }.font(.system(size:19,weight:.regular)).buttonStyle(.plain)
+            .padding(.leading,22).padding(.trailing,20).padding(.vertical,9)
+            ScrollView {
+                if !recent.isEmpty {
+                    BookRail(books:recent,selection:$rail)
+                    HStack(alignment:.firstTextBaseline,spacing:8) {
+                        Text("全部藏书").font(.system(size:20,weight:.semibold))
+                        Text("\(sorted.count)").font(.system(size:14,weight:.medium)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button { withAnimation(.snappy) { list.toggle() } } label:{
+                            Image(systemName:list ? "square.grid.2x2":"list.bullet").font(.system(size:18)).frame(width:38,height:38)
+                        }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("切换排列方式")
+                    }.padding(.horizontal,22).padding(.top,21)
+                }
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:21,alignment:.top),count:list ? 1 : 3),alignment:.leading,spacing:25) {
+                    ForEach(sorted) { b in
+                        Button { library.open(b) } label:{
+                            let layout = list ? AnyLayout(HStackLayout(spacing:18)) : AnyLayout(VStackLayout(alignment:.leading,spacing:10))
+                            layout {
+                                Cover(book:b).frame(width:list ? 63:nil)
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(b.title).font(.system(size:list ? 17:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.86)
+                                    if let progress = b.progress {
+                                        Text(progress >= 1 ? "已读完":"已读 \(Int(progress*100))%").foregroundStyle(Color.accentInk)
+                                    } else {
+                                        Text(b.author + ([8,9].contains(b.art) ? " · 英文":"")).lineLimit(1).foregroundStyle(.secondary)
+                                    }
+                                }.font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading)
+                            }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("阅读",systemImage:"book") { library.open(b) }
+                            Button("封面、换源和下载",systemImage:"slider.horizontal.3") { library.details = b }
+                            Button("移出书架",systemImage:"trash",role:.destructive) { remove = b }
+                        }
+                    }
+                }.padding(.horizontal,22).padding(.top,5).padding(.bottom,110)
+                if sorted.isEmpty { ContentUnavailableView("书架还是空的",systemImage:"books.vertical",description:Text("点右上角 + 导入 TXT，或去找书。")) }
+            }.scrollIndicators(.hidden)
+        }
+        .background(alignment:.top) {
+            ZStack {
+                LinearGradient(colors:[tint.opacity(scheme == .dark ? 0.30:0.23),.clear],startPoint:.top,endPoint:.bottom)
+                RadialGradient(colors:[tint.opacity(0.36),.clear],center:.init(x:0.3,y:0.44),startRadius:0,endRadius:240)
+                RadialGradient(colors:[recent.isEmpty ? .clear : recent[((rail+1)%recent.count+recent.count)%recent.count].hue.opacity(0.18),.clear],center:.init(x:0.91,y:0.29),startRadius:0,endRadius:190)
+            }.frame(height:530).ignoresSafeArea().allowsHitTesting(false)
+        }
+        .onChange(of:library.state.books.map(\.id)) { _,_ in rail = 0 }
+        .onChange(of:library.current?.id) { _,id in if id != nil { rail = 0 } }
+        .confirmationDialog("移出《\(remove?.title ?? "")》？",isPresented:Binding(get:{remove != nil},set:{if !$0 {remove=nil}}),titleVisibility:.visible,presenting:remove) { book in
+            Button("移出书架",role:.destructive) { library.state.books.removeAll { $0.id==book.id } }
+        }
+    }
+}
