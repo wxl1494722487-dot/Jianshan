@@ -7,7 +7,7 @@ let list=[],index=0,page=0,count=1,stride=0,nodes=[],bookText='',loading=false,r
 let controlState='';
 function meter(){
  const keys=!!(current&&active&&ready&&menu.hidden&&!dialog&&pref.volume),hide=!!(current&&pref.hideStatus);
- const expand=hide&&pref.extendCutout;
+ const expand=!!(hide&&pref.extendCutout);
  const state=String(keys)+hide+expand;
  if(state!==controlState){controlState=state;ReaderHost.controls?.(keys,hide,expand)}
  let now=Date.now();
@@ -16,7 +16,7 @@ function meter(){
  while(start<end){
  let d=new Date(start),id=dateID(d);d.setHours(24,0,0,0);
  let until=Math.min(end,+d),day=db.days[id]??={};
- let rec=day[current.id]??={title:current.title,author:current.author,art:current.art,ms:0};
+ let rec=day[current.id]??={title:current.title,author:current.author,art:current.art,photo:current.photo||current.autoPhoto,ms:0};
  rec.ms+=until-start;start=until
  }
  persist()
@@ -113,8 +113,12 @@ async function flow(offset){
  if(stamp!==flowID||!current)return;
  let w=paper.clientWidth;stride=w+48;
  pages.style.setProperty('--opening',Math.max(42,Math.round(paper.clientHeight*.18))+'px');
+ pages.style.setProperty('--paragraph-gap',pref.paragraphGap+'px');
  pages.style.setProperty('--rule-gap',Math.min(58,Math.round(paper.clientHeight*.075))+'px');
- Object.assign(pages.style,{font:pref.size+'px/'+(pref.size+pref.spacing+5)+'px '+font+', serif',letterSpacing:pref.track+'px',columnWidth:w+'px',transform:'none',transition:'none'});
+ // Preserve the requested leading independently of viewport and system bar changes.
+ const size=Number(pref.size)||19,spacing=Number(pref.spacing??9);
+ const height=size+Math.max(6,Math.round(size*.30))+spacing;
+ Object.assign(pages.style,{fontSize:size+'px',lineHeight:height+'px',fontFamily:font+', serif',letterSpacing:pref.track+'px',columnWidth:w+'px',transform:'none',transition:'none'});
  count=Math.max(1,Math.round((pages.scrollWidth+48)/stride));loading=false;ready=true;
  // Preserve the same character across successive inset, font and size changes.
  const anchor=offset<0?null:clamp(offset||0,0,Math.max(0,bookText.length-1));
@@ -223,6 +227,8 @@ function readerInsets(left,top,right,bottom){
  const values=[top,right,bottom,left].map(n=>Math.ceil(n/scale)+'px').join(' ');
  if(document.documentElement.style.getPropertyValue('--safeReader')===values)return;
  document.documentElement.style.setProperty('--safeReader',values);
+ document.documentElement.style.setProperty('--statusTop',Math.ceil(top/scale)+'px');
+ document.documentElement.style.setProperty('--edgeSafe',Math.ceil(Math.max(left,right)/scale)+'px');
  scheduleReflow()
 }
 function scheduleReflow(){
@@ -288,7 +294,7 @@ function settings(){
  let html;
  if(optionTab===0){
   html=btn('fonts','正文字体<span class="cut" style="font-family:'+fonts[pref.font][1]+'">'+esc(fonts[pref.font][0])+'</span>'+ic('next'),'fontChoice glass')+
-  [['size','字号',14,32,1],['spacing','行距',0,22,1],['track','字距',0,4,.5],['edge','边距',12,40,2]].map(optionsRange).join('')
+  [['size','字号',14,32,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2]].map(optionsRange).join('')
  }else if(optionTab===1){
   html='<div class="optionTabs turns">'+turnOptions.map(([k,t])=>btn('effect:'+k,ic(k)+'<span>'+t+'</span>','turnChoice '+((pref.turnStyle||'smooth')===k?'chosen':''))).join('')+'</div>'+
   '<p class="sub">'+(pref.turnStyle==='vertical'?'上滑下一页，下滑上一页。':'左滑下一页，右滑上一页。')+'轻点中间打开菜单。</p>'+
@@ -296,7 +302,7 @@ function settings(){
  }else{
   html=optionRow('hideStatus','隐藏系统状态栏')+optionRow('extendCutout','扩展到刘海')+optionRow('pinned','常驻书名操作栏')+
   '<h3>阅读背景</h3>'+paperStrip()+
-  '<div class="flex pickPaper">'+btn('wall',ic('image')+'图片背景','glass pill')+btn('wallJSON','导入 JSON','glass pill')+(pref.picture?btn('wallToggle',pref.wall?'关闭图片':'启用图片','tint'):'')+'</div><div role="status" class="sub" id="wallError" hidden></div>'+
+  '<div class="flex pickPaper">'+btn('wall',ic('image')+'相册','glass pill')+btn('wallFile','文件','glass pill')+btn('wallJSON','导入 JSON','glass pill')+(pref.picture?btn('wallToggle',pref.wall?'关闭图片':'启用图片','tint'):'')+'</div><div role="status" class="sub" id="wallError" hidden></div>'+
   (pref.picture&&pref.wall?optionsRange(['opacity','浓度',5,70,1]):'')
  }
  popup('settings','阅读设置',html,tabs);
@@ -314,6 +320,7 @@ function settings(){
  for(const item of sheet.querySelectorAll('[data-switch]'))item.onchange=()=>{
   pref[item.dataset.switch]=item.checked;persist();meter();
   if(item.id==='hideStatus')$('extendCutout').disabled=!item.checked;
+  if(item.id==='hideStatus'||item.id==='extendCutout')scheduleReflow();
   if(item.id==='pinNav'){reader.classList.toggle('pinned',pref.pinned);flow(current.offset)}
  };
  if($('extendCutout'))$('extendCutout').disabled=!pref.hideStatus;
@@ -364,14 +371,15 @@ async function checkPicture(key){
   img.src=localImg(key)
  })
 }
-async function pickWallpaper(json){
- const target=current,button=sheet.querySelector(json?'[data-a="wallJSON"]':'[data-a="wall"]');
+async function pickWallpaper(format){
+ const json=format==='json';
+ const target=current,button=sheet.querySelector(json?'[data-a="wallJSON"]':format==='file'?'[data-a="wallFile"]':'[data-a="wall"]');
  if(!target||!button||dialog!=='settings'||button.disabled)return;
  const status=$('wallError');
  button.disabled=true;status.hidden=true;
  let key='';
  try{
-  key=await host('pick',{kind:'paper'+uid()+'.jpg',format:json?'json':'image'});
+  key=await host('pick',{kind:'paper'+uid()+'.jpg',format});
   await checkPicture(key);
   if(current!==target||!button.isConnected||dialog!=='settings')return;
   pref.picture=key;pref.texture=0;pref.wall=true;key='';
@@ -385,8 +393,9 @@ async function pickWallpaper(json){
   if(key)host('erase',{key}).catch(()=>{})
  }
 }
-actions.wall=()=>pickWallpaper(false);
-actions.wallJSON=()=>pickWallpaper(true);
+actions.wall=()=>pickWallpaper('album');
+actions.wallFile=()=>pickWallpaper('file');
+actions.wallJSON=()=>pickWallpaper('json');
 actions.wallToggle=async()=>{if(!pref.wall)await checkPicture(pref.picture);pref.wall=!pref.wall;persist();appearance();settings()};
 actions.default=()=>{Object.assign(pref,defaults);pref.dayPaper=0;delete pref.readerNight;appTheme();persist();flow(current.offset);settings()};
 function addFace(item){

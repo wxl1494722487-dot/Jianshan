@@ -86,6 +86,7 @@ struct Typography: Equatable, Codable {
     var size:Double = 19
     var kern:Double = 0.5
     var spacing:Double = 9
+    var paragraphGap:Double? = 13
     var margin:Double = 24
     var paper = Paper.white
 }
@@ -116,7 +117,7 @@ struct Typesetter {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .justified
         paragraph.lineSpacing = style.spacing
-        paragraph.paragraphSpacing = style.spacing + 4
+        paragraph.paragraphSpacing = style.paragraphGap ?? (style.spacing + 4)
         paragraph.firstLineHeadIndent = (style.size + style.kern)*2
         let family=ReadingFonts.selected(style.font).postscript
         let color = style.paper.ink.cgColor ?? CGColor(gray:0.16,alpha:1)
@@ -620,6 +621,7 @@ struct ReadingOptions:View {
             VStack(spacing:4) {
                 row("字号",$style.size,14...32,1)
                 row("行距",$style.spacing,2...18,1)
+                row("段距",Binding(get:{ style.paragraphGap ?? 13 },set:{ style.paragraphGap=$0 }),0...36,1)
                 row("字距",$style.kern,0...4,0.5)
                 row("边距",$style.margin,14...42,2)
             }

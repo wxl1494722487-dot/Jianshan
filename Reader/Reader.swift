@@ -417,7 +417,9 @@ struct Reader:View {
 extension Typography {
     static func load()->Typography {
         guard let data = UserDefaults.standard.data(forKey:"type"),
-              let result = try? JSONDecoder().decode(Self.self,from:data) else { return Self() }
+              var result = try? JSONDecoder().decode(Self.self,from:data) else { return Self() }
+        // Older settings derived paragraph spacing from the line spacing.
+        if result.paragraphGap==nil { result.paragraphGap=result.spacing+4 }
         return result
     }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self),forKey:"type") }

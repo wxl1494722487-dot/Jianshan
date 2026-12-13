@@ -39,7 +39,7 @@ console.log('Testing packaged assets in',out);
  await tap("txt");await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);
  const imported=await p.evaluate(()=>current.id);
  await p.touchscreen.tap(180,330);await tap("exit");await p.waitForSelector('.rail');
- assert.equal(await p.locator('nav button').count(),2);
+ assert.equal(await p.locator('nav button').count(),3);
  await tap("more");await tap("skin");await tap("mode:night");await p.reload();await p.waitForSelector('.rail');
  assert(await p.evaluate(()=>pref.mode==='night'&&document.body.classList.contains('night')));await snap('shelf-night');
  await tap("info:"+imported);await snap("shelf-detail-night");await tap("dismiss");
@@ -90,6 +90,12 @@ console.log('Testing packaged assets in',out);
  await tap("night");assert.equal(await p.evaluate(()=>pref.theme),4);await tap("night");
  await tap("settings");await snap("type");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
  await p.locator('[data-opt="size"]').fill("27");assert.equal(await p.evaluate(()=>pref.size),27);await p.locator('[data-opt="size"]').fill("19");await wait(250);
+ const oldLeading=await p.evaluate(()=>getComputedStyle(pages).lineHeight);
+ await tap('nudge:paragraphGap:1');await wait(120);
+ assert.equal(await p.evaluate(()=>getComputedStyle(pages.querySelector('p')).marginBottom),'1px');
+ await p.locator('[data-opt="paragraphGap"]').fill('28');await wait(180);
+ assert(await p.evaluate(line=>getComputedStyle(pages.querySelector('p')).marginBottom==='28px'&&getComputedStyle(pages).lineHeight===line&&JSON.parse(localStorage.library).prefs.paragraphGap===28,oldLeading));
+ await p.locator('[data-opt="paragraphGap"]').fill('0');await wait(200);
  await tap("panel:1");await snap("turn"); const rightEdge=async()=>p.locator('.readerPrefs [data-switch]').evaluateAll(items=>items.map(el=>[el.getBoundingClientRect().right,el.getBoundingClientRect().width]));
  const xy=await rightEdge();assert.equal(xy.length,2);assert.deepEqual(xy[0],xy[1]);await tap("effect:vertical");await p.locator("#bothNext").check();await p.locator("#volume").check();
  await tap("panel:2");await snap("display");
@@ -98,7 +104,9 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(()=>getComputedStyle(app).display==='none'&&getComputedStyle(dock).display==='none'&&getComputedStyle(menu).display==='none'&&getComputedStyle(sheet).backdropFilter==='none'&&$('wallError').hidden));
  assert(await p.locator('#extendCutout').isDisabled());
  const position=await p.evaluate(()=>current.offset);
+ await p.evaluate(()=>{window.barEvents=[];ReaderHost.controls=(keys,hide,expand)=>barEvents.push([hide,expand])});
  await p.locator('#hideStatus').check();
+ assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[true,true]);
  assert(await p.locator('#extendCutout').isEnabled());
  assert(await p.locator('#extendCutout').isChecked());
  await p.evaluate(()=>readerInsets(0,34,0,0));await wait(230);
@@ -127,6 +135,7 @@ console.log('Testing packaged assets in',out);
  await p.evaluate(()=>{pref.turnStyle='instant';turn(1);turn(-1)});assert.equal(await p.evaluate(()=>page),oldPage);
  await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
  await tap("panel:2");await p.locator('#hideStatus').uncheck();
+ assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[false,false]);
  await tap("wall");await wait(300);
  assert(await p.evaluate(()=>pref.wall&&reader.style.backgroundImage.includes('paper')));await snap('wall');
  await tap("wallToggle");await tap("panel:0");await tap("fonts");await snap("fonts");await tap("font:1");await wait(480);
@@ -139,6 +148,61 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(id=>!sources.length&&localBooks.length===1&&localBooks[0].id===id,imported));
  await p.reload();await p.waitForSelector('.rail');
  assert(await p.evaluate(id=>!sources.length&&db.books.length===1&&db.history.includes("长卷")&&db.marks[id].length===1&&Object.keys(db.days).length>0,imported));
+ await p.reload();await p.waitForSelector('.rail');
+ // Exercise album and alternate covers without making network requests.
+ const sample=await p.evaluate(()=>{
+  const b=db.books[0],before=JSON.stringify([b,db.marks[b.id]]);
+  const prev=host;
+  const fixture='https:'+'//covers.test/';
+  const photo=fixture+'cover.jpg';
+  sources=[{name:'图书馆',enabled:true,books:[
+   {title:b.title,author:'测试作者',url:fixture+'a',cover:photo},
+   {title:b.title,author:'测试作者',url:fixture+'b',cover:photo},
+   {title:b.title+'续',url:fixture+'c',cover:fixture+'other.jpg'}
+  ]}];
+  host=async(op,o)=>{
+   if(op==='cover'){if(o.url!==photo)throw Error('unexpected cover');return prev('pick',{kind:o.key})}
+   return prev(op,o)
+  };
+  return {id:b.id,before}
+ });
+ await tap("info:"+sample.id);await tap("coverOptions:"+sample.id);await tap("sourceCovers:"+sample.id);
+ await p.waitForSelector('#coverGrid img');assert.equal(await p.locator('#coverGrid button').count(),1);
+ await snap('cover-picker');await tap("useCover:0");await tap('dismiss');await p.reload();await p.waitForSelector('.rail');
+ assert(await p.evaluate(({id,before})=>{
+  const {photo,...remaining}=bookBy(id);
+  return !!photo&&JSON.stringify([remaining,db.marks[id]])===before
+ },sample));
+ await tap("info:"+sample.id);await tap("coverOptions:"+sample.id);await tap("restore:"+sample.id);
+ assert(await p.evaluate(id=>!bookBy(id).photo,sample.id));
+ await p.evaluate(()=>{const prev=host;host=async(op,o)=>{if(op==='pick')window.selectedFormat=o.format;return prev(op,o)}});
+ await tap("coverOptions:"+sample.id);await tap("photo:"+sample.id);await p.waitForSelector('#preview img');
+ assert.equal(await p.evaluate(()=>window.selectedFormat),'album');
+ await tap('dismiss');await p.reload();await p.waitForSelector('.rail');
+ console.log('Alternate cover, persistence, restore, album passed');
+ await tap('nav:4');await tap('awardGroup');await p.fill('#awardName','仙侠榜');await p.selectOption('#awardLimit','10');await tap('saveGroup:');
+ assert.equal(await p.locator('.prizeCard').count(),10);
+ await tap('awardSlot:1');await tap('pickPrize:0');await p.fill('#awardCitation','山川辽阔，文字有光。');await tap('savePrize');
+ await p.evaluate(()=>{
+  const url='https:'+'//prize.test/';
+  const prev=host;
+  sources=[{enabled:true,name:'测试书源',books:[{url:url+'a',title:'远山',author:'作者',cover:url+'art.png'}]}];
+  host=async(op,o)=>op==='cover'?prev('pick',{kind:o.key}):prev(op,o)
+ });
+ await tap("awardSlot:2");await tap("prizeScope:2");await p.fill("#prizeQuery","远山");await tap("prizeSearch");await tap("pickPrize:0");
+ await p.fill('#awardCitation','另一段颁奖词');await tap("savePrize");
+ assert(await p.evaluate(()=>chosenGroup().entries[2].photo&&!db.books.some(b=>b.title==='远山')));
+ await tap("movePrize:2");await tap("swapPrize:2:3");await snap('prizes');
+ await p.reload();await p.waitForSelector('.rail');await tap('nav:4');await tap('awardTab:1');
+ assert(await p.evaluate(()=>chosenGroup().entries[3]?.citation==='另一段颁奖词'&&chosenGroup().entries[1]?.citation==='山川辽阔，文字有光。'&&chosenGroup().limit===10));
+ await tap('awardSlot:2');await tap('prizeScope:1');assert(await p.locator('#prizeList .rowbook').count()>0);await tap('dismiss');
+ await tap('nav:0');assert.equal(await p.locator('.honorTeaser').count(),1);
+ await snap('awarded-book');await p.locator('.honorTeaser').tap();assert((await p.locator('.honorDetail').innerText()).includes('山川辽阔'));await tap('dismiss');
+ await tap('nav:2');assert.equal(await p.locator('#heatGrid button').count(),365);
+ await p.locator('#heatGrid button').last().tap();assert(await p.evaluate(()=>dayFilter===dateID(new Date())));await snap('heat-day');
+ await tap('nav:4');await tap('awardGroup:edit');await tap('deleteGroup');await tap('confirmGroup');
+ assert.equal(await p.locator('.prizeCard').count(),3);await tap('nav:0');
+ console.log('Awards: shelf, history, remote, citation, move, persistence, delete passed');
  const metrics=await p.evaluate(async()=>{
   clearSearch();
   const old=host;

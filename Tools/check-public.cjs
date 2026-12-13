@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const {execFileSync} = require("node:child_process");
+const apk = process.argv[2] && path.resolve(process.argv[2]);
 process.chdir(path.join(__dirname,".."));
 const files = fs.existsSync(".git")
   ? execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(Boolean)
@@ -35,4 +36,32 @@ assert(ios.includes("var books: [Book] = []"));
 assert(android.includes("{books:[],marks:{},history:[],days:{}"));
 assert(ios.includes("var sources: [Source] = []"));
 assert(read("Android/assets/main.js").includes("readLocal('user-sources.json'))||'[]'"));
+
+// Reject accidental use of personal build settings and unlisted runtime resources.
+assert(project.includes('PRODUCT_BUNDLE_IDENTIFIER = "org.jianshan.reader.open";'));
+assert(read("Android/AndroidManifest.xml").includes('package="org.jianshan.reader.open"'));
+const art = Array.from({length:7}, (_, i) => "art/print"+i+".png");
+const web = ["core.js","main.js","network.js","read.js","awards.js","index.html","style.css"];
+assert.deepEqual(files.filter(f=>f.startsWith("Android/assets/")).sort(),web.map(f=>"Android/assets/"+f).sort());
+assert.deepEqual(files.filter(f=>f.startsWith("Reader/") && !f.endsWith(".swift")).sort(),[
+  ...expectedJSON, "Reader/Assets.xcassets/AppIcon.appiconset/Icon.png",
+  "Reader/LICENSE", "Reader/SwiftSoup-LICENSE.txt", "Reader/NotoSerifSC-Regular.otf",
+  ...art.map(f=>"Reader/Art/"+path.basename(f))
+].sort());
+if (apk) {
+  const assets = new Map([
+    ...web.map(f=>["assets/"+f,"Android/assets/"+f]),
+    ...art.map(f=>["assets/"+f,"Reader/Art/"+path.basename(f)]),
+    ["assets/song.otf","Reader/NotoSerifSC-Regular.otf"],
+    ["assets/OFL.txt","Reader/LICENSE"]
+  ]);
+  const entries = execFileSync("unzip",["-Z1",apk],{encoding:"utf8"}).split(/\r?\n/);
+  assert.deepEqual(entries.filter(f=>f.startsWith("assets/")&&!f.endsWith("/")).sort(),
+    [...assets.keys()].sort(),"Unexpected APK assets");
+  for (const [name,file] of assets) {
+    const data = execFileSync("unzip",["-p",apk,name],{maxBuffer:48*1024*1024});
+    assert(data.equals(fs.readFileSync(file)),"APK resource mismatch: "+name);
+  }
+  console.log("APK matches all",assets.size,"public assets.");
+}
 console.log("Public tree OK:",files.length,"files, zero books, zero sources, one open font.");

@@ -39,6 +39,15 @@ public final class ReaderActivity extends Activity {
         setContentView(root);
         view.setBackgroundColor(Color.rgb(248,249,252));
         root.setOnApplyWindowInsetsListener((v,in)->applyInsets(in));
+        Window window=getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        if(Build.VERSION.SDK_INT>=29)window.setStatusBarContrastEnforced(false);
+        if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false);
+        else {
+            View decor=window.getDecorView();
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility()|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
+        setCutout(true);
         WebSettings w=view.getSettings();
         userAgent=w.getUserAgentString();
         w.setJavaScriptEnabled(true);w.setDomStorageEnabled(true);w.setAllowFileAccess(false);w.setAllowContentAccess(false);
@@ -88,16 +97,21 @@ public final class ReaderActivity extends Activity {
                 r=cut.getSafeInsetRight();b=cut.getSafeInsetBottom();
             }
         }
-        if(Build.VERSION.SDK_INT>=35||(Build.VERSION.SDK_INT>=30&&extendCutout)){
+        if(Build.VERSION.SDK_INT>=30){
             // Paint the page under the cutout, but reserve navigation, IME and caption bars.
             int types=WindowInsets.Type.navigationBars()|WindowInsets.Type.captionBar()|WindowInsets.Type.ime();
-            if(!extendCutout)types|=WindowInsets.Type.statusBars()|WindowInsets.Type.displayCutout();
+            if(!extendCutout)types|=WindowInsets.Type.displayCutout();
+            if(!hideStatus){
+                android.graphics.Insets status=in.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars());
+                t=Math.max(t,status.top);l=Math.max(l,status.left);r=Math.max(r,status.right);
+            }
             android.graphics.Insets p=in.getInsets(types);
             root.setPadding(p.left,p.top,p.right,p.bottom);
             publishSafeArea(Math.max(0,l-p.left),Math.max(0,t-p.top),Math.max(0,r-p.right),Math.max(0,b-p.bottom));
             return WindowInsets.CONSUMED;
         }
         root.setPadding(0,0,0,0);
+        if(!hideStatus)t=Math.max(t,Math.max(in.getStableInsetTop(),in.getSystemWindowInsetTop()));
         publishSafeArea(l,t,r,b);
         return in;
     }
@@ -110,7 +124,6 @@ public final class ReaderActivity extends Activity {
             Build.VERSION.SDK_INT>=30?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         window.setAttributes(params);
-        if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<35)window.setDecorFitsSystemWindows(!extend);
         if(!extend)publishSafeArea(0,0,0,0);
         root.requestApplyInsets();
     }
@@ -118,7 +131,33 @@ public final class ReaderActivity extends Activity {
         return new WebResourceResponse(mime,mime.startsWith("text/")||mime.contains("javascript")||mime.contains("json")?"utf-8":null,200,"OK",Collections.singletonMap("Cache-Control","no-store"),s);
     }
     boolean pageKeys=false;
-    Boolean hiddenBars;
+    boolean hideStatus;
+    void applyStatusBar(){
+        Window window=getWindow();
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController bars=window.getInsetsController();
+            if(bars==null)return;
+            if(hideStatus){
+                bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                bars.hide(WindowInsets.Type.statusBars());
+            }else{
+                bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
+                bars.show(WindowInsets.Type.statusBars());
+            }
+        }else{
+            View decor=window.getDecorView();
+            int mask=View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            if(hideStatus)window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            int flags=decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(hideStatus?flags|mask:flags&~mask);
+        }
+        root.requestApplyInsets();
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused&&root!=null)root.post(this::applyStatusBar);
+    }
     String windowTheme="";
     int heldKey=-1;
     @Override public boolean dispatchKeyEvent(KeyEvent e){
@@ -137,7 +176,7 @@ public final class ReaderActivity extends Activity {
     }
     void event(String code){runOnUiThread(()->{if(view!=null && live)view.evaluateJavascript(code,null);});}
     @Override protected void onPause(){event("window.life&&life(false)");super.onPause();}
-    @Override protected void onResume(){super.onResume();hiddenBars=null;event("window.life&&life(true)");}
+    @Override protected void onResume(){super.onResume();root.post(this::applyStatusBar);event("window.life&&life(true)");}
     @Override public void onBackPressed(){
         if(!live){super.onBackPressed();return;}
         view.evaluateJavascript("window.backPress?backPress():false",r->{if(!"true".equals(r))moveTaskToBack(true);});
@@ -274,6 +313,7 @@ public final class ReaderActivity extends Activity {
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration config){
         super.onConfigurationChanged(config);
+        root.post(this::applyStatusBar);
         if(view!=null)view.evaluateJavascript("if(typeof systemChanged==='function')systemChanged()",null);
     }
     public final class Port {
@@ -281,23 +321,9 @@ public final class ReaderActivity extends Activity {
             runOnUiThread(()->{
                 if(view==null)return;
                 pageKeys=keys;
-                setCutout(hide&&expand);
-                if(hiddenBars!=null&&hiddenBars==hide)return;
-                if(Build.VERSION.SDK_INT>=30){
-                    WindowInsetsController bars=getWindow().getInsetsController();
-                    if(bars==null)return;
-                    if(hide){
-                        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                        bars.hide(WindowInsets.Type.statusBars());
-                    }else{
-                        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
-                        bars.show(WindowInsets.Type.statusBars());
-                    }
-                } else {
-                    if(hide)getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                    else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                }
-                hiddenBars=hide;
+                hideStatus=hide;
+                setCutout(!hide||expand);
+                applyStatusBar();
             });
         }
         @JavascriptInterface public boolean systemDark(){
@@ -312,7 +338,7 @@ public final class ReaderActivity extends Activity {
                     String requested=color+dark;
                     if(requested.equals(windowTheme))return;
                     int bg=Color.parseColor(color);
-                    root.setBackgroundColor(bg);view.setBackgroundColor(bg);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
+                    root.setBackgroundColor(bg);view.setBackgroundColor(bg);getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(bg);
                     if(Build.VERSION.SDK_INT>=30){
                         WindowInsetsController bars=getWindow().getInsetsController();
                         int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -353,6 +379,18 @@ public final class ReaderActivity extends Activity {
             kind=options.getString("kind");
             pickingJSON=kind.startsWith("paper")&&"json".equals(options.optString("format"));
             pending=id;
+            if(kind.endsWith(".jpg")&&"album".equals(options.optString("format"))){
+                if(Build.VERSION.SDK_INT>=33){
+                    try{
+                        startActivityForResult(new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*"),32);
+                        return;
+                    }catch(ActivityNotFoundException ignored){}
+                }
+                try{
+                    startActivityForResult(new Intent(Intent.ACTION_PICK).setType("image/*"),32);
+                    return;
+                }catch(ActivityNotFoundException ignored){}
+            }
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
             i.setType(kind.endsWith(".jpg")&&!kind.startsWith("paper")?"image/*":"*/*");
             if(kind.startsWith("paper"))i.putExtra(Intent.EXTRA_MIME_TYPES,pickingJSON

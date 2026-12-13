@@ -125,6 +125,7 @@ enum Disk {
 
 @Observable @MainActor final class Library {
     struct State: Codable {
+        var awards:[PrizeGroup]?
         var books: [Book] = []
         var sources: [Source] = []
     }
@@ -264,6 +265,7 @@ struct ReadingDay:Codable,Identifiable {
     var author:String
     var art:Int
     var seconds:TimeInterval
+    var coverFile:String?
     var id:String { bookID + String(day.timeIntervalSince1970) }
 }
 
@@ -285,7 +287,7 @@ struct ReadingDay:Codable,Identifiable {
             if let i = days.lastIndex(where:{$0.day==interval.start && $0.bookID==book.id}) {
                 days[i].seconds += seconds
             } else {
-                days.append(ReadingDay(day:interval.start,bookID:book.id,title:book.title,author:book.author,art:book.art,seconds:seconds))
+                days.append(ReadingDay(day:interval.start,bookID:book.id,title:book.title,author:book.author,art:book.art,seconds:seconds,coverFile:book.coverFile))
             }
             instant = stop
         }
@@ -339,16 +341,22 @@ extension Disk {
         let data:Data
         if url.isFileURL { data = try fileData(url) }
         else { data = try await Fetch.data(url,limit:8_000_000) }
+        return try saveCover(await coverJPEG(data))
+    }
+    static func coverJPEG(_ data:Data) async throws -> Data {
         let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:900]
         guard let src = CGImageSourceCreateWithData(data as CFData,nil),
               let image = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { throw Issue("封面不是可读取的图片") }
-        let name = UUID().uuidString + ".jpg"
         let bytes = NSMutableData()
         guard let target = CGImageDestinationCreateWithData(bytes,"public.jpeg" as CFString,1,nil) else { throw Issue("无法保存封面") }
         CGImageDestinationAddImage(target,image,nil)
         guard CGImageDestinationFinalize(target) else { throw Issue("无法生成封面") }
+        return bytes as Data
+    }
+    static func saveCover(_ bytes:Data) throws -> String {
+        let name = UUID().uuidString + ".jpg"
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-        try (bytes as Data).write(to:folder.appendingPathComponent(name),options:.atomic)
+        try bytes.write(to:folder.appendingPathComponent(name),options:.atomic)
         return name
     }
     static func fileData(_ url:URL) throws -> Data { try Fetch.file(url) }

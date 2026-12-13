@@ -1,19 +1,19 @@
 'use strict';
 let folded=true,hero=0,week=0,dayFilter='',localBooks=[],suppress=0,press;
-const tabs=[['书架','shelf',0],['统计','stats',2]];
+const tabs=[['书架','shelf',0],['统计','stats',2],['奖项','trophy',4]];
 let sourceReturn=0;
 function navigate(n){
  n=+n;
  if(n===3)sourceReturn=tab===1?1:0;
  if(n===0&&tab!==0)folded=true;
  if(tab===1&&n!==1){round++;searching=false;switchID=null}
- app.classList.remove('collapsed');document.body.classList.remove('onShelf');tab=n;
+ app.classList.remove('collapsed');document.body.classList.remove('onShelf','awards');tab=n;
  dock.hidden=n===1||n===3;
  dock.innerHTML=dock.hidden?'':tabs.map(([t,i,k])=>btn('nav:'+k,ic(i)+t,k===tab?'on':'')).join('');
- [shelf,find,statistics,manage][tab]();scrollTo(0,0)
+ [shelf,find,statistics,manage,awards][tab]();scrollTo(0,0)
 }
 actions.nav=n=>{closeSheet();switchID=null;navigate(n)};
-swipe(dock,d=>navigate(d>0?2:0));
+swipe(dock,d=>navigate(tabs[clamp(tabs.findIndex(t=>t[2]===tab)+(d>0?1:-1),0,tabs.length-1)][2]));
 const schemeQuery=matchMedia('(prefers-color-scheme: dark)');
 function isDark(){
  return pref.mode==='night'||(pref.mode!=='day'&&(ReaderHost.systemDark?.()??schemeQuery.matches))
@@ -41,7 +41,7 @@ function shelf(){
  if(!a.length)return;
  const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
  app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
- (db.list?a.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+a.map(b=>btn('read:'+b.id,cover(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
+ (db.list?a.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+a.map(b=>btn('read:'+b.id,cover(b)+awardBadge(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
  document.body.classList.add('onShelf');
  app.classList.toggle('collapsed',folded);
  if(folded){heroView();wireRail()}
@@ -74,49 +74,91 @@ function pigment(data){
  const rgb=best.slice(0,3).map(v=>v/best[3]),lo=Math.min(...rgb),range=Math.max(35,Math.max(...rgb)-lo);
  return 'rgb('+rgb.map(v=>Math.round(90+130*(v-lo)/range)).join(',')+')'
 }
-function colorShelf(b){
+const pigmentJobs=new Map();
+function prepareColor(b){
  const key=b.photo||b.autoPhoto;
  const fallback=['#749aaa','#267597','#ce9146','#c36151','#7a9abc','#d98e49','#509e9c','#e45b41','#ea7ca2','#537ad4'][b.art||1];
- function paint(c){if(tab===0&&db.books[hero]===b)document.body.style.setProperty('--aura',c)}
- paint(colors.get(key)||fallback);
- if(!key||colors.has(key))return;
- const img=new Image();img.onload=()=>{
-  const canvas=document.createElement('canvas');canvas.width=canvas.height=36;
-  const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,36,36);
-  const color=pigment(ctx.getImageData(0,0,36,36).data)||fallback;
-  if(colors.size>128)colors.clear();colors.set(key,color);if((b.photo||b.autoPhoto)===key)paint(color)
- };img.src=localImg(key)
+ if(!key)return Promise.resolve(fallback);
+ if(colors.has(key))return Promise.resolve(colors.get(key));
+ if(!pigmentJobs.has(key)){
+  const img=new Image();img.decoding='async';img.src=localImg(key);
+  const job=img.decode().then(()=>{
+   const canvas=document.createElement('canvas');canvas.width=canvas.height=36;
+   const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,36,36);
+   const color=pigment(ctx.getImageData(0,0,36,36).data)||fallback;
+   if(colors.size>=128)colors.delete(colors.keys().next().value);
+   colors.set(key,color);return color
+  }).catch(()=>fallback).finally(()=>pigmentJobs.delete(key));
+  pigmentJobs.set(key,job)
+ }
+ return pigmentJobs.get(key)
 }
-function heroView(){
+function positionBooks(rail,fraction,animate){
+ for(const tile of rail.children){
+  const x=+tile.dataset.slot+fraction,f=Math.min(1,Math.abs(x));
+  const tilt=clamp(x,-1,1)*-24;
+  tile.style.transition=animate?'transform 245ms cubic-bezier(.22,.75,.24,1),opacity 210ms':'none';
+  tile.style.zIndex=String(100-Math.round(Math.abs(x)*30));
+  tile.style.opacity=String(1-.28*f);
+  tile.style.transform='translate3d(calc(-50% + '+x+' * (var(--width) + 12px)),calc(-50% + '+(6*f)+'px),0) scale('+(1-.2*f)+') rotateY('+tilt+'deg)'
+ }
+}
+function heroView(direction=0){
  const a=railBooks();hero=clamp(hero,0,a.length-1);
  const b=a[hero],slot=d=>a[(hero+d+a.length)%a.length];
- colorShelf(b);
- $('recent').innerHTML=`<div class="rail">${(a.length>1?[-1,0,1]:[0]).map(d=>btn(d?'rail:'+d:'read:'+b.id,cover(slot(d)), 'volume side'+d,slot(d).title)).join('')}</div>
- <div class="caption"><h2 class="cut">${esc(b.title)}</h2><div class="sub cut">${esc(b.author||'未知作者')}${b.progress?'　·　'+progress(b):''}</div>
+ const root=$('recent');
+ if(!direction)root.innerHTML='<div class="rail"></div><div class="caption"></div>';
+ const rail=root.firstElementChild;
+ // Preserve four of five composited covers, recycling only the one beyond the edge.
+ for(const tile of [...rail.children]){
+  const d=+tile.dataset.slot-direction;
+  if(Math.abs(d)>2)tile.remove();
+  else{tile.dataset.slot=d;tile.dataset.a=d?'rail:'+d:'read:'+b.id}
+ }
+ for(const d of a.length>1?[0,1,-1,2,-2]:[0]){
+  const item=slot(d);
+  if(!rail.querySelector('[data-slot="'+d+'"]')){
+   rail.insertAdjacentHTML('beforeend',btn(d?'rail:'+d:'read:'+b.id,cover(item),'volume',item.title));
+   rail.lastElementChild.dataset.slot=d
+  }
+  const key=item.photo||item.autoPhoto;
+  prepareColor(item).then(color=>{
+   if(!d&&root.isConnected&&tab===0&&db.books[hero]===item&&(item.photo||item.autoPhoto)===key)
+    document.body.style.setProperty('--aura',color)
+  })
+ }
+ positionBooks(rail,0,!!direction);
+ const teaser=awardTeaser(b);
+ root.lastElementChild.classList.toggle('hasHonor',!!teaser);
+ root.lastElementChild.innerHTML=`<h2 class="cut">${esc(b.title)}</h2><div class="sub cut">${esc(b.author||'未知作者')}${b.progress?'　·　'+progress(b):''}</div>${teaser}
  <div class="flex">${btn('read:'+b.id,ic('book')+(b.progress?'继续阅读':'开始阅读'),'glass pill')}${ico('info:'+b.id,'more','书籍管理','glass')}</div>
- <div class="dots">${a.length>9?(hero+1)+' / '+a.length:a.map((_,i)=>'<i class="'+(hero===i?'active':'')+'"></i>').join('')}</div></div>`
+ <div class="dots">${a.length>9?(hero+1)+' / '+a.length:a.map((_,i)=>'<i class="'+(hero===i?'active':'')+'"></i>').join('')}</div>`
 }
-actions.rail=d=>{const n=railBooks().length;hero=(hero+Number(d)+n)%n;heroView()};
+actions.rail=d=>{const n=railBooks().length;if(n<2)return;const step=Math.sign(+d);hero=(hero+step+n)%n;heroView(step)};
 function wireRail(){
- const el=app;let start;
- el.ontouchstart=e=>{start=tab===0&&folded&&e.touches.length===1?e.touches[0]:null};
+ const el=app,rail=el.querySelector('.rail');let start,step=1,frame=0,fraction=0;
+ el.ontouchstart=e=>{
+  start=tab===0&&folded&&e.touches.length===1?e.touches[0]:null;
+  if(start)step=rail.firstElementChild.offsetWidth+12
+ };
  el.ontouchmove=e=>{
   if(!start)return;const p=e.touches[0],dx=p.clientX-start.clientX;
   const dy=p.clientY-start.clientY;
-  if(dy< -38&&-dy>Math.abs(dx)*1.12){if(e.cancelable)e.preventDefault();start=null;el.style.setProperty('--dx','0px');actions.fold();return}
-  if(e.target.closest('.rail')&&Math.abs(dx)>Math.abs(dy))el.style.setProperty('--dx',clamp(dx,-205,205)+'px')
+  if(dy< -38&&-dy>Math.abs(dx)*1.12){if(e.cancelable)e.preventDefault();start=null;cancelAnimationFrame(frame);actions.fold();return}
+  if(e.target.closest('.rail')&&Math.abs(dx)>Math.abs(dy)&&db.books.length>1){
+   fraction=clamp(dx/step,-1,1);
+   if(!frame)frame=requestAnimationFrame(()=>{frame=0;positionBooks(rail,fraction,false)})
+  }
  };
  function finish(e){
   if(!start)return;
   const p=e.changedTouches[0],dx=p.clientX-start.clientX,dy=p.clientY-start.clientY;
-  start=null;el.style.setProperty('--dx','0px');
+  start=null;cancelAnimationFrame(frame);frame=0;
   if(e.type==='touchend'&&dy< -38&&-dy>Math.abs(dx)*1.12){if(e.cancelable)e.preventDefault();actions.fold();return}
   if(e.type==='touchend'&&e.target.closest('.rail')&&Math.abs(dx)>36&&Math.abs(dx)>Math.abs(dy)){
     if(e.cancelable)e.preventDefault();
     actions.rail(dx<0?1:-1);
-    const rail=el.querySelector('.rail');
-    if(rail&&!matchMedia('(prefers-reduced-motion: reduce)').matches)rail.animate([{transform:'translateX('+(dx<0?1:-1)*Math.max(12,158-Math.abs(dx))+'px)'},{transform:'none'}],{duration:265,easing:'cubic-bezier(.2,.75,.2,1)'})
-  }
+  }else positionBooks(rail,0,true)
  }
  el.ontouchend=el.ontouchcancel=finish
 }
@@ -147,18 +189,83 @@ function savedPage(b,reading){
  const trial=b.temporary;
  let body=trial?'':'<div class="flex space meta"><span>'+ic('book')+progress(b)+'</span><span>'+ic('mark')+(db.marks[b.id]?.length||0)+' 个书签</span></div>';
  if(!trial&&b.kind==='net')body+=row('download:'+b.id,jobs[b.id]?'暂停下载':b.offline?'检查离线缓存':'下载全书','download','<small id="dl">'+esc(b.dl||'')+'</small>');
+ if(!trial)body+=awardDetails(b);
  if(b.entry?.intro)body+=synopsis(b.entry.intro);
  if(!reading)body+=row('remove:'+b.id,'移出书架','bin');
- const left=trial?bookButton('keep','加入书架','plus'):reading?'':bookButton('coverOptions:'+b.id,'更换封面','image');
+ const left=trial?bookButton('keep','加入书架','plus'):bookButton('coverOptions:'+b.id,'更换封面','image');
  const right=reading?bookButton('dismiss','返回阅读','book',true):bookButton('read:'+b.id,b.progress?'继续阅读':'开始阅读','book',true);
  bookPage(reading?'bookDetails':'info',b,reading?'alternatives':'switch:'+b.id,'换源',body,left+right);
  sheet.dataset.id=b.id
 }
-actions.coverOptions=id=>popup('cover','更换封面',row('photo:'+id,'从本地选择','image')+(bookBy(id).photo?row('restore:'+id,'恢复原封面'):''));
+actions.coverOptions=id=>popup('cover','更换封面',
+ row('photo:'+id,'从相册选取','image')+row('sourceCovers:'+id,'从其他书源选择','book')+
+ row('photo:'+id+':file','从文件中选取','file')+(bookBy(id).photo?row('restore:'+id,'恢复原封面'):''));
 function info(id){const b=bookBy(id);if(b)savedPage(b,false)}
 actions.info=info;
-actions.photo=async id=>{let b=bookBy(id);b.photo=await host('pick',{kind:'book'+uid()+'.jpg'});persist();closeSheet();navigate(0)};
-actions.restore=id=>{delete bookBy(id).photo;persist();closeSheet();navigate(0)};
+function applyCover(b,key){
+ if(key)b.photo=key;else delete b.photo;
+ persist();closeSheet();
+ if(!current)navigate(0);
+ savedPage(b,!!current);toast(key?'封面已更新':'已恢复原封面')
+}
+actions.photo=async(id,format='album')=>{
+ const b=bookBy(id),button=sheet.querySelector('[data-a^="photo:"]');
+ const key=await host('pick',{kind:'book'+uid()+'.jpg',format});
+ if(key&&button?.isConnected&&dialog==='cover'&&b===bookBy(id))applyCover(b,key)
+};
+actions.restore=id=>applyCover(bookBy(id),null);
+let coverSession;
+function clearCoverSession(){
+ if(!coverSession)return;
+ for(const key of coverSession.keys)host('erase',{key}).catch(()=>{});
+ coverSession=null
+}
+actions.useCover=i=>{
+ const session=coverSession;
+ if(!session||dialog!=='sourceCovers'||bookBy(session.book.id)!==session.book)return;
+ const key=session.keys[+i];if(!key)return;
+ session.keys.splice(+i,1);applyCover(session.book,key)
+};
+actions.sourceCovers=async(id,retry)=>{
+ const b=bookBy(id);if(!b)return;
+ clearCoverSession();if(retry)clearSearch();
+ popup('sourceCovers','其他书源的封面','<h3 class="cut">《'+esc(b.title)+'》</h3><p class="sub">轻点封面即可替换，正文书源和进度保持不变。</p><div id="coverGrid"></div><p id="coverState" class="sub" role="status">正在查找封面…</p>');
+ const session=coverSession={book:b,keys:[]},grid=$('coverGrid'),status=$('coverState');
+ const valid=()=>session===coverSession&&dialog==='sourceCovers'&&grid.isConnected;
+ const queue=[],seen=new Set([secure(b.entry?.cover)]),titles=new Set();
+ let active=0,done=false;
+ async function load(h){
+  if(!h.cover)await enrich(h);
+  const url=secure(h.cover);
+  if(!valid()||!url||seen.has(url))return;
+  seen.add(url);
+  const key='book'+uid()+'.jpg';
+  if(await host('cover',{url,key})!==key)return;
+  if(!valid()||session.keys.length>=30){await host('erase',{key});return}
+  const i=session.keys.push(key)-1;
+  grid.insertAdjacentHTML('beforeend',btn('useCover:'+i,'<img src="'+esc(localImg(key))+'" alt=""><b class="cut">'+esc(h.s.name)+'</b><small class="cut">'+esc(h.author||'作者未知')+'</small>'))
+ }
+ function pump(){
+  if(!valid())return;
+  while(active<5&&queue.length&&session.keys.length<30){
+   active++;load(queue.shift()).catch(()=>{}).finally(()=>{active--;pump()})
+  }
+  if(!active&&(done||session.keys.length>=30)){
+   if(session.keys.length)status.textContent='';
+   else if(!sources.some(allowed))status.textContent='请先导入并启用书源，或从相册中选取。';
+   else status.innerHTML='没有找到其他可用封面。'+btn('sourceCovers:'+id+':retry','重新查找','chip')
+  }
+ }
+ await searchMany(b.title,()=>valid()&&session.keys.length<30,(s,hits)=>{
+  if(!valid())return;
+  for(const h of hits){
+   if(norm(h.title)!==norm(b.title)||h.url===b.entry?.url||titles.has(h.url))continue;
+   titles.add(h.url);queue.push({...h,s})
+  }
+  pump()
+ });
+ done=true;pump()
+};
 actions.remove=id=>popup('remove','移出书架？','<p class="sub">移出《'+esc(bookBy(id).title)+'》并清除进度和书签，保留阅读统计。</p><div class="actions">'+btn('dismiss','取消','secondary')+btn('drop:'+id,'移出','primary')+'</div>');
 actions.drop=id=>{jobs[id]=false;db.books=db.books.filter(b=>b.id!==id);delete db.marks[id];persist();closeSheet();navigate(0)};
 actions.switch=id=>{closeSheet();switchID=id;navigate(1);$('query').value=bookBy(id).title;startSearch()};
@@ -297,14 +404,16 @@ actions.link=async()=>{let url=$('sourceUrl').value.trim();if(!url.startsWith('h
 const dateID=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
 function duration(ms){let min=Math.floor(ms/60000);return min>59?Math.floor(min/60)+' 小时 '+min%60+' 分钟':min?min+' 分钟':Math.floor(ms/1000)+' 秒'}
 function statistics(){
+ const lastScroll=$('heatGrid')?.scrollLeft;
  let t=new Date();t.setHours(12,0,0,0);t.setDate(t.getDate()-(t.getDay()+6)%7+week*7);
  const all=Object.values(db.days),sum=d=>Object.values(d||{}).reduce((a,v)=>a+v.ms,0);
  let days=Array.from({length:7},(_,i)=>{let x=new Date(t);x.setDate(x.getDate()+i);let id=dateID(x);return {id,date:x.getDate(),label:x.getMonth()+1+'月'+x.getDate()+'日',ms:sum(db.days[id])}});
  let max=Math.max(...days.map(d=>d.ms),1),books={},time=0;
  for(let d of days.filter(d=>!dayFilter||d.id===dayFilter)){time+=d.ms;for(let [id,item] of Object.entries(db.days[d.id]||{})){if(!books[id])books[id]={...item,ms:0};books[id].ms+=item.ms}}
- let period=dayFilter?days.find(x=>x.id===dayFilter).label:week===0?'本周':days[0].label+' 至 '+days[6].label;
- app.innerHTML=topbar('阅读统计',btn('week:0','本周','chip'))+`<div class="block" id="chart"><div class="flex space">${ico('week:-1','back','上一周')}<b>${period}</b>${week<0?ico('week:1','next','下一周'):'<span style="width:44px"></span>'}</div><div class="numbers">${duration(time)}</div><small>读过 ${Object.keys(books).length} 本书</small><div class="chart">${days.map((d,i)=>btn('day:'+d.id,`<span>${d.ms>=60000?Math.floor(d.ms/60000)+'分':d.ms?Math.floor(d.ms/1000)+'秒':''}</span><i style="height:${104*d.ms/max}px"></i>${'一二三四五六日'[i]}`,' '+(d.id===(dayFilter||dateID(new Date()))?'on':''))).join('')}</div></div><div class="block flex space"><div><small>累计阅读</small><h2>${duration(all.reduce((a,d)=>a+sum(d),0))}</h2></div><div><small>阅读天数</small><h2>${all.length} 天</h2></div></div>`+section('读过的书')+
+ let period=dayFilter?days.find(x=>x.id===dayFilter)?.label||dayFilter:week===0?'本周':days[0].label+' 至 '+days[6].label;
+ app.innerHTML=topbar('阅读统计',btn('week:0','本周','chip'))+`<div class="block" id="chart"><div class="flex space">${ico('week:-1','back','上一周')}<b>${period}</b>${week<0?ico('week:1','next','下一周'):'<span style="width:44px"></span>'}</div><div class="numbers">${duration(time)}</div><small>读过 ${Object.keys(books).length} 本书</small><div class="chart">${days.map((d,i)=>btn('day:'+d.id,`<span>${d.ms>=60000?Math.floor(d.ms/60000)+'分':d.ms?Math.floor(d.ms/1000)+'秒':''}</span><i style="height:${104*d.ms/max}px"></i>${'一二三四五六日'[i]}`,' '+(d.id===(dayFilter||dateID(new Date()))?'on':''))).join('')}</div></div><div class="block flex space"><div><small>累计阅读</small><h2>${duration(all.reduce((a,d)=>a+sum(d),0))}</h2></div><div><small>阅读天数</small><h2>${all.length} 天</h2></div></div>`+heatmap(sum)+section('读过的书')+
  (Object.entries(books).sort((a,b)=>b[1].ms-a[1].ms).map(([k,v])=>bookRow(bookBy(k)||v,'read:'+k,duration(v.ms))).join('')||empty('翻开一本书，开始记录阅读时光'));
+ const grid=$('heatGrid');grid.scrollLeft=lastScroll??grid.scrollWidth;
  swipe($('chart'),d=>actions.week(d))
 }
 actions.week=d=>{week=+d?Math.min(0,week+Number(d)):0;dayFilter='';statistics()};

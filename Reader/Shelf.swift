@@ -5,6 +5,22 @@ extension Color {
     static let accentInk = Color(red:0.105,green:0.445,blue:0.952)
     init(hex:Int) { self.init(red:Double(hex>>16)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255) }
 }
+private enum ShelfImages {
+    static let cache:NSCache<NSURL,CGImage> = {
+        let cache=NSCache<NSURL,CGImage>()
+        cache.totalCostLimit=36*1024*1024
+        return cache
+    }()
+    static func image(_ url:URL)->CGImage? {
+        if let image=cache.object(forKey:url as NSURL) { return image }
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:1024]
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+              let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return nil }
+        cache.setObject(image,forKey:url as NSURL,cost:image.height*image.bytesPerRow)
+        return image
+    }
+}
 struct Cover: View {
     let book: Book
     var body: some View {
@@ -14,15 +30,13 @@ struct Cover: View {
                     let width = g.size.width
                     ZStack {
                         if let name = book.coverFile,
-                           let source = CGImageSourceCreateWithURL(Disk.folder.appendingPathComponent(name) as CFURL,nil),
-                           let image = CGImageSourceCreateImageAtIndex(source,0,nil) {
+                           let image = ShelfImages.image(Disk.folder.appendingPathComponent(name)) {
                             Image(decorative:image,scale:1).resizable().scaledToFill()
                                 .frame(width:width,height:g.size.height).clipped()
                         } else if book.art >= 7 { modern(width) }
                         else {
                             if let url = Resources.url("print\(book.art)","png"),
-                               let image = CGImageSourceCreateWithURL(url as CFURL,nil),
-                               let art = CGImageSourceCreateImageAtIndex(image,0,nil) {
+                               let art = ShelfImages.image(url) {
                                 Image(decorative:art,scale:1).resizable()
                             }
                             let light = [1,3].contains(book.art)
@@ -145,20 +159,25 @@ struct BookRail:View {
     func tile(_ n:Int, in size:CGSize)->some View {
         let delta = CGFloat(n-selection) + displacement/step
         let distance:CGFloat = min(1,abs(delta))
-        let w=width*(1-0.2*distance)
-        return Cover(book:books[resolved(n)])
-            .frame(width:w,height:w*1.44)
+        let position=CGPoint(x:size.width*0.5+step*delta,y:size.height*0.5+distance*6)
+        let zoom:CGFloat=1-distance*0.2
+        let card=Cover(book:books[resolved(n)])
+            .frame(width:width,height:width*1.44)
             .shadow(color:Color.black.opacity(0.17),radius:13,x:0,y:11)
-            #if os(iOS)
-            .rotation3DEffect(.degrees(reduce ? 0 : -Double(max(-1,min(delta,1)))*24),axis:(x:0,y:1,z:0),perspective:0.44)
-            #endif
-            .opacity(1-Double(distance)*0.31)
-            .position(x:size.width/2+step*delta,y:size.height/2+distance*6)
-            .zIndex(3-Double(abs(delta)))
+            .scaleEffect(zoom)
+        #if os(iOS)
+        let angle:Double=reduce ? 0 : -Double(max(-1,min(delta,1)))*24
+        let rotated=card.rotation3DEffect(.degrees(angle),axis:(x:0,y:1,z:0),perspective:0.44)
+        #else
+        let rotated=card
+        #endif
+        return rotated.opacity(1-Double(distance)*0.31)
+            .position(position).zIndex(3-Double(abs(delta)))
     }
     var body:some View {
         let center = resolved(selection)
         let book = books[center]
+        let awards=BookHonor.list(book,in:library.state.awards)
         VStack(spacing:0) {
             GeometryReader { proxy in
                 ZStack {
@@ -196,9 +215,12 @@ struct BookRail:View {
             .accessibilityElement(children:.ignore).accessibilityLabel("选书，\(book.title)")
             .accessibilityAdjustableAction { direction in settle(selection + (direction == .increment ? 1:-1)) }
             Text(book.title).font(.system(size:25,weight:.semibold,design:.serif)).lineLimit(1).padding(.horizontal,28)
-                .contentTransition(.opacity)
+                .contentTransition(.opacity).padding(.top,awards.isEmpty ? 0:-12)
             Text((book.author.isEmpty ? "未知作者":book.author) + (book.progress.map { "   ·   已读 \(Int($0*100))%" } ?? ""))
                 .font(.system(size:13)).foregroundStyle(.secondary).lineLimit(1).padding(.top,6)
+            if !awards.isEmpty {
+                Button { library.details=book } label:{ ShelfHonor(awards:awards) }.buttonStyle(.plain)
+            }
             HStack(spacing:10) {
             Button { library.open(book) } label:{
                 HStack(spacing:7) {
@@ -209,17 +231,17 @@ struct BookRail:View {
             Button { library.details=book } label:{
                 ShelfGlyph("ellipsis").frame(width:45,height:45).contentShape(Circle())
             }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("书籍详情、封面、换源和下载")
-            }.glassGroup().padding(.top,16)
+            }.glassGroup().padding(.top,awards.isEmpty ? 16:9)
             HStack(spacing:5) {
                 if books.count>9 { Text("\(center+1) / \(books.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 else { ForEach(books.indices,id:\.self) { i in
                     Capsule().fill(Color.primary.opacity(i==center ? 0.68:0.17)).frame(width:i==center ? 15:4,height:4)
                 } }
-            }.padding(.top,17)
+            }.padding(.top,awards.isEmpty ? 17:12)
         }.sensoryFeedback(.selection,trigger:center)
     }
     func settle(_ n:Int) {
-        withAnimation(reduce ? nil:.spring(duration:0.44,bounce:0.16)) {
+        withAnimation(reduce ? nil:.spring(duration:0.31,bounce:0.04)) {
             displacement=0
             selection = books.count>1 ? n:0
         }
@@ -245,7 +267,8 @@ struct Shelf: View {
     @State private var order = 0
     @State private var rail = 0
     @State private var expanded=false
-    @State private var palette:[String:Int]=[:]
+    @State private var palette:[String:Color]=[:]
+    @State private var previousTint:Color?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func fold(_ value:Bool) {
         withAnimation(reduceMotion ? nil:.snappy(duration:0.36)) { expanded=value }
@@ -303,7 +326,10 @@ struct Shelf: View {
     var body: some View {
         let recent = library.state.books.sorted { $0.lastOpened > $1.lastOpened }
         let focus=recent.isEmpty ? nil:recent[(rail % recent.count + recent.count)%recent.count]
-        let tint=focus?.coverFile.flatMap { palette[$0] }.map { Color(hex:$0) } ?? focus?.hue ?? .accentInk
+        let nearby=recent.isEmpty ? [] : [0,1,-1,2,-2,3,-3].prefix(recent.count).map {
+            recent[((rail+$0)%recent.count+recent.count)%recent.count]
+        }
+        let tint=focus?.coverFile.flatMap { palette[$0] ?? previousTint } ?? focus?.hue ?? .accentInk
         VStack(spacing:0) {
             HStack(spacing:0) {
                 Text("书架").font(.system(size:30,weight:.bold))
@@ -353,7 +379,13 @@ struct Shelf: View {
                         Button { library.open(b) } label:{
                             let layout = list ? AnyLayout(HStackLayout(spacing:18)) : AnyLayout(VStackLayout(alignment:.leading,spacing:10))
                             layout {
-                                Cover(book:b).frame(width:list ? 63:nil)
+                                Cover(book:b).frame(width:list ? 63:nil).overlay(alignment:.topTrailing) {
+                                    if let prize=BookHonor.list(b,in:library.state.awards).first {
+                                        Image(systemName:"trophy.fill").font(.system(size:11)).foregroundStyle(prize.color)
+                                            .frame(width:24,height:24).background(.white.opacity(0.95),in:Circle())
+                                            .padding(5).accessibilityLabel(prize.name+" 第"+String(prize.rank)+"名")
+                                    }
+                                }
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(b.title).font(.system(size:list ? 17:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.86)
                                     if let progress = b.progress {
@@ -387,13 +419,26 @@ struct Shelf: View {
             if !expanded && d.height < -38 { fold(true) }
             else if expanded && beganAtTop==true && d.height>48 { fold(false) }
         }.onEnded { _ in beganAtTop=nil })
-        .task(id:focus?.coverFile) {
-            guard let file=focus?.coverFile,palette[file]==nil else { return }
-            let url=Disk.folder.appendingPathComponent(file)
-            let value=await Task.detached(priority:.userInitiated) { CoverColor.pigment(url) }.value
-            guard let value,!Task.isCancelled else { return }
-            if palette.count>128 { palette.removeAll(keepingCapacity:true) }
-            palette[file]=value
+        .task(id:nearby.map { $0.coverFile ?? $0.id }) {
+            if let focus,focus.coverFile==nil { previousTint=focus.hue }
+            for item in nearby {
+                guard !Task.isCancelled else { break }
+                guard let file=item.coverFile else { continue }
+                if palette[file]==nil {
+                    let url=Disk.folder.appendingPathComponent(file)
+                    let value=await Task.detached(priority:.userInitiated) {
+                        _=ShelfImages.image(url)
+                        return CoverColor.pigment(url)
+                    }.value
+                    guard !Task.isCancelled else { break }
+                    if palette.count>=128 {
+                        let keep=Set(nearby.compactMap(\.coverFile))
+                        palette=palette.filter { keep.contains($0.key) }
+                    }
+                    palette[file]=value.map { Color(hex:$0) } ?? item.hue
+                }
+                if file==focus?.coverFile { previousTint=palette[file] }
+            }
         }
         .sensoryFeedback(.selection,trigger:expanded)
         .background(alignment:.top) {
@@ -401,7 +446,7 @@ struct Shelf: View {
                 LinearGradient(colors:[tint.opacity(scheme == .dark ? 0.36:0.31),.clear],startPoint:.top,endPoint:.bottom)
                 RadialGradient(colors:[tint.opacity(0.39),.clear],center:.init(x:0.32,y:0.40),startRadius:0,endRadius:292)
                 RadialGradient(colors:[tint.opacity(0.23),.clear],center:.init(x:0.88,y:0.25),startRadius:0,endRadius:210)
-            }.animation(reduceMotion ? nil:.easeInOut(duration:0.44),value:tint).frame(maxHeight:.infinity).ignoresSafeArea().allowsHitTesting(false)
+            }.animation(reduceMotion ? nil:.easeOut(duration:0.26),value:tint).frame(maxHeight:.infinity).ignoresSafeArea().allowsHitTesting(false)
         }
         .onChange(of:library.state.books.map(\.id)) { _,_ in rail = 0 }
         .onChange(of:library.current?.id) { _,id in if id != nil { rail = 0;expanded=false } }

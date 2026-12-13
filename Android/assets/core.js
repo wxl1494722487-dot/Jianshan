@@ -1,6 +1,8 @@
 'use strict';
 const $=q=>document.getElementById(q),app=$('app'),dock=$('dock'),overlay=$('overlay'),sheet=$('sheet'),reader=$('reader'),menu=$('menu');
 const paths={
+ trophy:'M6 3h12v5a6 6 0 0 1-12 0zM6 5H3v2a5 5 0 0 0 5 5M18 5h3v2a5 5 0 0 1-5 5M12 14v5M8 21h8',
+ edit:'M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3',
  instant:'M6 2h12q2 0 2 2v16q0 2-2 2H6q-2 0-2-2V4q0-2 2-2M9 18h6',
  smooth:'M9 4h10q2 0 2 2v14q0 2-2 2H9q-2 0-2-2V6q0-2 2-2M3 17V4q0-2 2-2h11',
  curl:'M12 22H6q-2 0-2-2V4q0-2 2-2h12q2 0 2 2v10q-2 5-8 8q2-9 8-8',
@@ -47,7 +49,7 @@ function popup(key,title,html,extra=''){
  sheet.classList.remove('bookPage','readerPrefs');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
-function closeSheet(){reader.classList.remove('sheetOpen');if(dialog==='alternatives')versionOfChoices++;dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(true);meter()}
+function closeSheet(){if(dialog==='sourceCovers')clearCoverSession();reader.classList.remove('sheetOpen');if(dialog==='alternatives')versionOfChoices++;dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(true);meter()}
 function backPress(){if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(tab===3?sourceReturn:0);return true}return false}
 actions.dismiss=closeSheet;
 overlay.addEventListener('click',e=>{if(e.target===overlay)closeSheet()});
@@ -58,10 +60,11 @@ document.addEventListener('click',async e=>{
   handle(ex)
  }
 });
-const defaults={font:0,size:19,spacing:9,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
+const defaults={font:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
 const db=JSON.parse(localStorage.getItem('library')||'null')||{books:[],marks:{},history:[],days:{},prefs:{...defaults},list:false};
 db.books=db.books.filter(b=>b.kind!=='builtin'||b.source);
 const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));
+if(pref.paragraphGap===undefined)pref.paragraphGap=defaults.paragraphGap;
 if(pref.extendCutout===undefined)pref.extendCutout=true;
 const bookBy=id=>db.books.find(b=>b.id===id)||(current?.id===id?current:null);
 const linkFile=(b,suffix)=>'b'+b.id+'_'+(b.ed||0)+'_'+suffix;
@@ -73,7 +76,7 @@ function cover(b,w=0){
  <em class="${[1,3,6].includes(art)&&b.title.length<7?'vert':''}">${esc(b.title)}</em>${url?'<img alt="" src="'+esc(localImg(url))+'">':''}</div>`
 }
 function bookRow(b,a,hint='',more=''){
- return `<div class="flex">${btn(a,cover(b)+`<div class="grow"><h3 class="cut">${esc(b.title)}</h3><div class="sub cut">${esc(b.author||'未知作者')}</div><small>${esc(hint)}</small></div>`,'rowbook grow')}${more}</div>`
+ return `<div class="flex">${btn(a,cover(b)+(tab===0&&db.list&&!dialog?awardBadge(b):'')+`<div class="grow"><h3 class="cut">${esc(b.title)}</h3><div class="sub cut">${esc(b.author||'未知作者')}</div><small>${esc(hint)}</small></div>`,'rowbook grow')}${more}</div>`
 }
 function swipe(el,fn){let p;el.addEventListener('touchstart',e=>{let t=e.touches[0];p=[t.clientX,t.clientY]},{passive:true});el.addEventListener('touchend',e=>{if(!p)return;let t=e.changedTouches[0],dx=t.clientX-p[0],dy=t.clientY-p[1];p=null;if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.4){if(e.cancelable)e.preventDefault();fn(dx<0?1:-1)}},{passive:false})}
 // Keep the typeset cover when an imported image is missing or cannot be decoded.

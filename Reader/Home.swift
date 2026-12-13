@@ -1,11 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import ImageIO
+import PhotosUI
 
 enum SectionTab:Int,CaseIterable {
-    case shelf,stats
-    var title:String { ["书架","统计"][rawValue] }
-    var symbol:String { ["books.vertical","chart.bar"][rawValue] }
+    case shelf,stats,awards
+    var title:String { ["书架","统计","奖项"][rawValue] }
+    var symbol:String { ["books.vertical","chart.bar","trophy"][rawValue] }
 }
 extension View {
     @ViewBuilder func crystal<S:Shape>(_ shape:S, press:Bool = false) -> some View {
@@ -58,7 +59,7 @@ struct FloatingDock:View {
                 }.buttonStyle(.plain).accessibilityAddTraits(tab==item ? .isSelected:[])
             }
         }
-        .padding(5).frame(maxWidth:218).crystal(Capsule(),press:true)
+        .padding(5).frame(maxWidth:312).crystal(Capsule(),press:true)
         .sensoryFeedback(.selection,trigger:tab)
         .simultaneousGesture(DragGesture(minimumDistance:8)
             .updating($slide){ v,state,_ in state = min(88,max(-88,v.translation.width*0.78)) }
@@ -92,6 +93,7 @@ struct Home:View {
                     case .shelf:
                         Shelf(find:{path.append(.find)},sources:{path.append(.sources)},add:{wantsSource=false;picking=true})
                     case .stats: ReadingStats()
+                    case .awards: Awards()
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).transition(.opacity)
                 FloatingDock(tab:$tab)
@@ -578,8 +580,9 @@ struct ReadingStats:View {
         withAnimation(.snappy) { week=min(0,week+amount); selected=nil; all=false }
     }
     var body:some View {
-        let weekRows = rows.filter { days.contains($0.day) }
-        let scope = all ? rows : weekRows.filter { selected==nil || $0.day == selected }
+        let visibleDays=Set(days)
+        let weekRows = rows.filter { visibleDays.contains(calendar.startOfDay(for:$0.day)) }
+        let scope = all ? rows : weekRows.filter { selected==nil || calendar.startOfDay(for:$0.day) == selected }
         let grouped = Dictionary(grouping:scope,by:\.bookID).values.sorted { seconds($0)>seconds($1) }
         ScrollView {
             VStack(alignment:.leading,spacing:22) {
@@ -609,6 +612,12 @@ struct ReadingStats:View {
                     .simultaneousGesture(DragGesture(minimumDistance:25).onEnded { g in
                         if abs(g.translation.width)>abs(g.translation.height) { shift(g.translation.width<0 ? 1:-1) }
                     })
+                ReadingHeatmap(rows:rows,selected:selected) { day in
+                    let start=calendar.dateInterval(of:.weekOfYear,for:Date())!.start
+                    let monday=calendar.dateInterval(of:.weekOfYear,for:day)!.start
+                    week=(calendar.dateComponents([.day],from:start,to:monday).day ?? 0)/7
+                    all=false;selected=selected==day ? nil:day
+                }
                 HStack {
                     Text(all ? "全部阅读" : selected.map { dateText($0)+" 阅读" } ?? (week==0 ? "本周阅读":"当周阅读")).font(.title3.bold())
                     Spacer()
@@ -647,7 +656,7 @@ struct ReadingStats:View {
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
     var bars:some View {
-        let values = days.map { date in seconds(rows.filter { $0.day==date }) }
+        let values = days.map { date in seconds(rows.filter { calendar.isDate($0.day,inSameDayAs:date) }) }
         let peak = max(1,values.max() ?? 0)
         return HStack(alignment:.bottom,spacing:5) {
             ForEach(0..<7,id:\.self) { n in
@@ -663,6 +672,94 @@ struct ReadingStats:View {
                 }.accessibilityLabel("\(dateText(date))，阅读\(duration(values[n]))")
             }
         }.frame(height:138,alignment:.bottom)
+    }
+}
+
+private struct SourceCovers:View {
+    struct Preview:Identifiable {
+        let id:URL
+        let source:String
+        let author:String
+        let data:Data
+        let image:CGImage
+    }
+    @Environment(\.dismiss) private var dismiss
+    let book:Book
+    let sources:[Source]
+    let choose:(String)->Void
+    @State private var covers=[Preview]()
+    @State private var seen=Set<URL>()
+    @State private var busy=true
+    @State private var error=""
+    @State private var round=0
+    var body:some View {
+        VStack(spacing:12) {
+            HStack {
+                Text("其他书源的封面").font(.title2.bold())
+                Spacer()
+                Button { dismiss() } label:{ Image(systemName:"xmark").frame(width:42,height:42) }
+                    .crystal(Circle(),press:true).accessibilityLabel("关闭")
+            }
+            Text("《\(book.title)》").font(.headline).lineLimit(2)
+            Text("轻点封面即可替换，正文书源和进度保持不变。").font(.footnote).foregroundStyle(.secondary)
+            if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.secondary) }
+            ScrollView {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:135,maximum:200),spacing:20)],spacing:22) {
+                    ForEach(covers) { item in
+                        Button {
+                            do { choose(try Disk.saveCover(item.data));dismiss() }
+                            catch let problem { error=problem.localizedDescription }
+                        } label:{
+                            VStack(spacing:5) {
+                                Color.clear.aspectRatio(0.694,contentMode:.fit).overlay {
+                                    Image(decorative:item.image,scale:1).resizable().scaledToFill()
+                                }.clipShape(RoundedRectangle(cornerRadius:7))
+                                 .shadow(color:.black.opacity(0.14),radius:6,y:4).padding(.bottom,5)
+                                Text(item.source).font(.subheadline.weight(.medium)).lineLimit(1)
+                                Text(item.author.isEmpty ? "作者未知":item.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.vertical,12)
+                if busy { ProgressView("正在查找封面…").padding() }
+                else if covers.isEmpty {
+                    ContentUnavailableView(sources.isEmpty ? "没有可搜索的书源":"没有找到其他可用封面",systemImage:"photo.on.rectangle.angled",
+                        description:Text(sources.isEmpty ? "请先导入并启用书源，或从相册中选取。":"可以稍后重试，或从相册中选取。"))
+                    if !sources.isEmpty { Button("重新查找") { round+=1 }.buttonStyle(.bordered) }
+                }
+            }
+        }.padding(.horizontal,20).padding(.top,22)
+        .task(id:round) { await search() }
+    }
+    private func search() async {
+        busy=true;seen=[];error=""
+        if round>0 { await RecentSearch.shared.reset() }
+        await withTaskGroup(of:Void.self) { group in
+            var active=0
+            for await batch in BookSearch.stream(sources,book.title) {
+                if Task.isCancelled || covers.count>=30 { break }
+                for hit in batch.hits where hit.rank==100 && hit.entry.id != book.entry?.id {
+                    if active==5 { await group.next();active-=1 }
+                    if Task.isCancelled || covers.count>=30 { break }
+                    active+=1
+                    group.addTask { @MainActor in await load(hit) }
+                }
+            }
+        }
+        if !Task.isCancelled { busy=false }
+    }
+    private func load(_ hit:BookHit) async {
+        guard !Task.isCancelled else { return }
+        var entry=hit.entry
+        if entry.cover==nil { entry=(try? await hit.source.enriched(entry)) ?? entry }
+        guard !Task.isCancelled,let url=entry.cover,url.scheme=="https",url != book.entry?.cover,
+              seen.insert(url).inserted,let bytes=try? await Fetch.data(url,limit:8_000_000),
+              !Task.isCancelled,let data=try? await Disk.coverJPEG(bytes),!Task.isCancelled,
+              covers.count<30,!covers.contains(where:{$0.data==data}),
+              let src=CGImageSourceCreateWithData(data as CFData,nil),
+              let image=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:540] as CFDictionary)
+        else { return }
+        covers.append(Preview(id:url,source:hit.source.name,author:entry.author,data:data,image:image))
     }
 }
 
@@ -692,6 +789,9 @@ struct BookDetails:View {
     var downloading:Bool { library.jobs[book.dataID] != nil }
     var onRead:((Book)->Void)? = nil
     @State private var coverOptions=false
+    @State private var showPhotos=false
+    @State private var photo:PhotosPickerItem?
+    @State private var otherCovers=false
     var body:some View {
         BookPage(title:book.title,author:book.author,busy:working) { width in
             if book.coverFile==nil,let entry=book.entry { SearchCover(entry:entry,width:width) }
@@ -710,6 +810,7 @@ struct BookDetails:View {
                     Spacer()
                     Label("\(book.marks?.count ?? 0) 个书签",systemImage:"bookmark")
                 }.font(.subheadline).foregroundStyle(.secondary)
+                HonorDetails(awards:BookHonor.list(book,in:library.state.awards))
                 if book.entry != nil { downloadView }
                 else { Label("本地可读",systemImage:"checkmark.circle").font(.subheadline).foregroundStyle(.secondary) }
             }
@@ -727,8 +828,10 @@ struct BookDetails:View {
             }.disabled(working)
         }
         .confirmationDialog("更换封面",isPresented:$coverOptions,titleVisibility:.visible) {
+            Button("从相册选取") { showPhotos=true }
+            Button("从其他书源选择") { otherCovers=true }
             Button("从文件中选取") { picking=true }
-            if let url=book.entry?.cover { Button("使用书源封面") { setCover(url) } }
+            if let url=book.entry?.cover { Button("使用当前书源封面") { setCover(url) } }
             if book.coverFile != nil { Button("恢复默认") { updateCover(nil) } }
         }
         .interactiveDismissDisabled(working)
@@ -744,6 +847,23 @@ struct BookDetails:View {
                     library.status[target.dataID] = result
                 }
             } catch { notice = error.localizedDescription }
+        }
+        .photosPicker(isPresented:$showPhotos,selection:$photo,matching:.images)
+        .onChange(of:photo) { _,item in
+            guard let item,!working else { return }
+            working=true
+            Task {
+                defer { working=false;photo=nil }
+                do {
+                    guard let data=try await item.loadTransferable(type:Data.self) else { throw Issue("未能读取照片") }
+                    updateCover(try Disk.saveCover(await Disk.coverJPEG(data)));notice="封面已更新"
+                } catch { notice=error.localizedDescription }
+            }
+        }
+        .sheet(isPresented:$otherCovers) {
+            SourceCovers(book:book,sources:library.state.sources.filter(\.searchable)) { file in
+                updateCover(file);notice="封面已更新"
+            }
         }
         .fileImporter(isPresented:$picking,allowedContentTypes:[.image]) { result in
             do { setCover(try result.get()) } catch { notice=error.localizedDescription }
@@ -828,6 +948,7 @@ struct BookDetails:View {
     func updateCover(_ file:String?) {
         guard let i = library.state.books.firstIndex(where:{$0.id==original.id}) else { return }
         library.state.books[i].coverFile = file
+        if library.current?.id==original.id { library.current?.coverFile=file }
     }
     func setCover(_ url:URL) {
         guard !working else { return }
@@ -860,5 +981,81 @@ struct BookDetails:View {
             guard !Task.isCancelled else { return }
             if candidates.isEmpty { notice="没有找到其他同名版本，请检查书源或修改搜索词。" }
         }
+    }
+}
+
+private struct ReadingHeatmap:View {
+    let rows:[ReadingDay]
+    let selected:Date?
+    let select:(Date)->Void
+    @Environment(\.colorScheme) var scheme
+    private let cal=Calendar.current
+    private func shade(_ seconds:Double)->Color {
+        let i=seconds<=0 ? 0:seconds<600 ? 1:seconds<1800 ? 2:seconds<3600 ? 3:4
+        let levels=scheme == .dark ? [0x31343A,0x304866,0x436FA5,0x6399D9,0xA2C9FF]:[0xEDEFF3,0xCDDEF6,0x91B8ED,0x508BD8,0x215FAB]
+        return Color(hex:levels[i])
+    }
+    private func date(_ offset:Int)->Date {
+        cal.date(byAdding:.day,value:offset,to:cal.startOfDay(for:Date()))!
+    }
+    private func label(_ day:Date,_ seconds:Double)->String {
+        let m=cal.component(.month,from:day),d=cal.component(.day,from:day)
+        let value=seconds>0 && seconds<60 ? "不足 1 分钟":"\(Int(seconds/60)) 分钟"
+        return "\(m)月\(d)日 · "+value
+    }
+    var body:some View {
+        let today=date(0),start=date(-364)
+        let offset=(cal.component(.weekday,from:today)+5)%7
+        let totals=rows.reduce(into:[Date:Double]()) { $0[cal.startOfDay(for:$1.day),default:0]+=$1.seconds }
+        let count=totals.filter { $0.key>=start && $0.key<=today && $0.value>0 }.count
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text("阅读热力图").font(.headline)
+                Spacer()
+                Text("近一年 · \(count) 天").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(alignment:.bottom,spacing:7) {
+                VStack(spacing:0) {
+                    ForEach(0..<7,id:\.self) { n in
+                        Text(n.isMultiple(of:2) ? ["一","","三","","五","","日"][n]:"").frame(height:18)
+                    }
+                }.font(.caption2).foregroundStyle(.secondary)
+                ScrollView(.horizontal,showsIndicators:false) {
+                    LazyHStack(alignment:.bottom,spacing:0) {
+                        ForEach(0...52,id:\.self) { w in
+                            let monday=(w-52)*7-offset
+                            let first=date(monday)
+                            VStack(spacing:0) {
+                                Text(cal.component(.day,from:first)<=7 ? "\(cal.component(.month,from:first))月":"")
+                                    .font(.system(size:10)).foregroundStyle(.secondary)
+                                    .fixedSize().frame(width:18,height:22)
+                                ForEach(0..<7,id:\.self) { n in
+                                    let day=date(monday+n)
+                                    let value=totals[day] ?? 0
+                                    if day<start || day>today { Color.clear.frame(width:18,height:18) }
+                                    else {
+                                        Button { select(day) } label:{
+                                            RoundedRectangle(cornerRadius:3).fill(shade(value)).frame(width:14,height:14)
+                                                .overlay { if day==selected { RoundedRectangle(cornerRadius:3).stroke(Color.primary,lineWidth:1.5) } }
+                                                .frame(width:18,height:18).contentShape(Rectangle())
+                                        }.accessibilityLabel(label(day,value))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.frame(height:148).defaultScrollAnchor(.trailing)
+            }
+            HStack(spacing:4) {
+                if let selected { Text(label(selected,totals[selected] ?? 0)).lineLimit(1).minimumScaleFactor(0.75) }
+                else { Text("左右滑动查看").foregroundStyle(.secondary) }
+                Spacer()
+                Text("少")
+                ForEach([0,1,600,1800,3600],id:\.self) { value in
+                    RoundedRectangle(cornerRadius:2).fill(shade(Double(value))).frame(width:11,height:11)
+                }
+                Text("多")
+            }.font(.caption2)
+        }.buttonStyle(.plain).padding(16).crystal(RoundedRectangle(cornerRadius:24))
     }
 }
