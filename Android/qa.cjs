@@ -62,13 +62,38 @@ console.log('Testing packaged assets in',out);
  await p.locator('[data-opt="size"]').fill("27");assert.equal(await p.evaluate(()=>pref.size),27);await p.locator('[data-opt="size"]').fill("19");await wait(250);
  await tap("panel:1");await snap("turn"); const rightEdge=async()=>p.locator('.readerPrefs [data-switch]').evaluateAll(items=>items.map(el=>[el.getBoundingClientRect().right,el.getBoundingClientRect().width]));
  const xy=await rightEdge();assert.equal(xy.length,2);assert.deepEqual(xy[0],xy[1]);await tap("effect:vertical");await p.locator("#bothNext").check();await p.locator("#volume").check();
- await tap("panel:2");await snap("display");assert.deepEqual(xy,await rightEdge());await p.locator('#hideStatus').check();await tap('dismiss');
+ await tap("panel:2");await snap("display");
+ const displayEdges=await rightEdge();
+ assert.equal(displayEdges.length,3);assert(displayEdges.every(e=>e[0]===xy[0][0]&&e[1]===xy[0][1]));
+ assert(await p.evaluate(()=>getComputedStyle(app).display==='none'&&getComputedStyle(dock).display==='none'&&getComputedStyle(menu).display==='none'&&getComputedStyle(sheet).backdropFilter==='none'&&$('wallError').hidden));
+ assert(await p.locator('#extendCutout').isDisabled());
+ const position=await p.evaluate(()=>current.offset);
+ await p.locator('#hideStatus').check();
+ assert(await p.locator('#extendCutout').isEnabled());
+ assert(await p.locator('#extendCutout').isChecked());
+ await p.evaluate(()=>readerInsets(0,34,0,0));await wait(230);
+ assert(await p.evaluate(()=>reader.getBoundingClientRect().top===0&&paper.getBoundingClientRect().top>=34));
+ await p.locator('#extendCutout').uncheck();await p.evaluate(()=>readerInsets(0,0,0,0));
+ await p.locator('#extendCutout').check();await wait(220);
+ assert.equal(await p.evaluate(()=>current.offset),position);await tap('dismiss');
  await p.locator('#menu').tap({position:{x:191,y:318}});await wait(210);
  const oldPage=await p.evaluate(()=>page);await p.touchscreen.tap(44,350);await wait(330);
  assert.equal(await p.evaluate(()=>page),oldPage+1);await p.evaluate(()=>volumeTurn(-1));await wait(350);assert.equal(await p.evaluate(()=>page),oldPage);
  for(let i=0;i<=6;i++)await phone.send("Input.dispatchTouchEvent",{type:i===0?"touchStart":"touchMove",touchPoints:[{x:181,y:420-i*25}]});
  await phone.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await wait(390);assert.equal(await p.evaluate(()=>page),oldPage+1);
  await p.evaluate(()=>{pref.turnStyle='curl';turn(-1)});await wait(480);assert.equal(await p.evaluate(()=>page),oldPage);
+ const baseline=await p.locator('#paper').screenshot();
+ const restored=await p.evaluate(async()=>{
+  const original=current.offset;
+  for(let i=0;i<12;i++){
+   turn(i%2?-1:1);
+   if(document.querySelectorAll('#pages').length!==1)return false;
+   await new Promise(r=>setTimeout(r,20))
+  }
+  return current.offset===original
+ });
+ assert(restored);await wait(490);assert.equal(await p.locator('.paperLeaf').count(),0);
+ assert(baseline.equals(await p.locator('#paper').screenshot()));
  await p.evaluate(()=>{pref.turnStyle='instant';turn(1);turn(-1)});assert.equal(await p.evaluate(()=>page),oldPage);
  await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
  await tap("panel:2");await p.locator('#hideStatus').uncheck();

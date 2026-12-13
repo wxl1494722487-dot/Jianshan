@@ -31,7 +31,7 @@ const topbar=(t,x='')=>`<div class="top"><h1>${t}</h1><div class="flex">${x}</di
 const section=(t,x='')=>`<div class="section"><h2>${t}</h2>${x}</div>`;
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const clamp=(n,a,b)=>Math.min(b,Math.max(a,n)),sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let serial=0,waiting=new Map(),toastTimer,tab=0,dialog='',current=null,active=true;
+let serial=Math.floor(Math.random()*0x40000000),waiting=new Map(),toastTimer,tab=0,dialog='',current=null,active=true;
 const actions={};
 function host(op,o={}){return new Promise((resolve,reject)=>{let id=++serial;waiting.set(id,{resolve,reject});ReaderHost.call(id,op,JSON.stringify(o))})}
 async function receive(id,text,error,large){
@@ -43,21 +43,26 @@ const save=(key,value)=>host('write',{key,value}), readLocal=key=>file('data/'+k
 function toast(t){if(!t||t==='cancel')return;clearTimeout(toastTimer);$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,2500)}
 function handle(e){toast(e.message||String(e));console.warn(e.message)}
 function popup(key,title,html,extra=''){
+ reader.classList.toggle('sheetOpen',!!current);
  sheet.classList.remove('bookPage','readerPrefs');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
-function closeSheet(){if(dialog==='alternatives')versionOfChoices++;dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';meter()}
+function closeSheet(){reader.classList.remove('sheetOpen');if(dialog==='alternatives')versionOfChoices++;dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(true);meter()}
 function backPress(){if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(tab===3?sourceReturn:0);return true}return false}
 actions.dismiss=closeSheet;
 overlay.addEventListener('click',e=>{if(e.target===overlay)closeSheet()});
 document.addEventListener('click',async e=>{
  let el=e.target.closest('button[data-a]');if(!el)return;let [name,...args]=el.dataset.a.split(':');
- try{if(actions[name])await actions[name](...args)}catch(ex){handle(ex)}
+ try{if(actions[name])await actions[name](...args)}catch(ex){
+  if((name==='wall'||name==='wallToggle'||name==='photo')&&!el.isConnected)return;
+  handle(ex)
+ }
 });
-const defaults={font:0,size:19,spacing:9,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,volume:false,bothNext:false,turnStyle:"smooth"};
+const defaults={font:0,size:19,spacing:9,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
 const db=JSON.parse(localStorage.getItem('library')||'null')||{books:[],marks:{},history:[],days:{},prefs:{...defaults},list:false};
 db.books=db.books.filter(b=>b.kind!=='builtin'||b.source);
 const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));
+if(pref.extendCutout===undefined)pref.extendCutout=true;
 const bookBy=id=>db.books.find(b=>b.id===id)||(current?.id===id?current:null);
 const linkFile=(b,suffix)=>'b'+b.id+'_'+(b.ed||0)+'_'+suffix;
 const localImg=k=>'data/'+k;

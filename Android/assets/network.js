@@ -170,7 +170,7 @@ async function enrich(h){
 }
 async function getCover(url){
  if(!url)return '';
- if(!pictures.has(url)){let key='pic'+uid()+'.jpg';pictures.set(url,host('cover',{url,key}).then(()=>key).catch(()=>''))}
+ if(!pictures.has(url)){let key='pic'+uid()+'.jpg';pictures.set(url,host('cover',{url,key}).then(result=>result===key?key:'').catch(()=>''))}
  return pictures.get(url)
 }
 async function remoteList(b){

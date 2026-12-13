@@ -27,6 +27,7 @@ public final class ReaderActivity extends Activity {
     String userAgent;
     int pending=-1;
     String kind;
+    boolean pickingJSON;
     boolean live;
     @SuppressLint("SetJavaScriptEnabled")
     public void onCreate(Bundle state) {
@@ -37,14 +38,7 @@ public final class ReaderActivity extends Activity {
         root.setBackgroundColor(Color.rgb(248,249,252));
         setContentView(root);
         view.setBackgroundColor(Color.rgb(248,249,252));
-        root.setOnApplyWindowInsetsListener((v,in)->{
-            if(Build.VERSION.SDK_INT>=35){
-                android.graphics.Insets padding=in.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
-                v.setPadding(padding.left,padding.top,padding.right,padding.bottom);
-                return WindowInsets.CONSUMED;
-            }
-            return in;
-        });
+        root.setOnApplyWindowInsetsListener((v,in)->applyInsets(in));
         WebSettings w=view.getSettings();
         userAgent=w.getUserAgentString();
         w.setJavaScriptEnabled(true);w.setDomStorageEnabled(true);w.setAllowFileAccess(false);w.setAllowContentAccess(false);
@@ -71,15 +65,61 @@ public final class ReaderActivity extends Activity {
                 }
                 return new WebResourceResponse("text/plain","utf-8",404,"Not Found",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
             }
-            public void onPageFinished(WebView v,String url){live=true;event("window.life&&life(true)");}
+            public void onPageFinished(WebView v,String url){live=true;lastSafeArea="";root.requestApplyInsets();event("window.life&&life(true)");}
         });
         view.addJavascriptInterface(new Port(),"ReaderHost");
         view.loadUrl("https://"+HOST+"/index.html");
+    }
+    boolean extendCutout;
+    String lastSafeArea="";
+    void publishSafeArea(int left,int top,int right,int bottom){
+        String pixels=left+","+top+","+right+","+bottom;
+        if(!live||pixels.equals(lastSafeArea))return;
+        lastSafeArea=pixels;
+        event("window.readerInsets&&readerInsets("+pixels+")");
+    }
+    WindowInsets applyInsets(WindowInsets in){
+        int l=0,t=0,r=0,b=0;
+        if(Build.VERSION.SDK_INT>=28&&extendCutout){
+            DisplayCutout cut=in.getDisplayCutout();
+            if(cut==null&&root.getRootWindowInsets()!=null)cut=root.getRootWindowInsets().getDisplayCutout();
+            if(cut!=null){
+                l=cut.getSafeInsetLeft();t=cut.getSafeInsetTop();
+                r=cut.getSafeInsetRight();b=cut.getSafeInsetBottom();
+            }
+        }
+        if(Build.VERSION.SDK_INT>=35||(Build.VERSION.SDK_INT>=30&&extendCutout)){
+            // Paint the page under the cutout, but reserve navigation, IME and caption bars.
+            int types=WindowInsets.Type.navigationBars()|WindowInsets.Type.captionBar()|WindowInsets.Type.ime();
+            if(!extendCutout)types|=WindowInsets.Type.statusBars()|WindowInsets.Type.displayCutout();
+            android.graphics.Insets p=in.getInsets(types);
+            root.setPadding(p.left,p.top,p.right,p.bottom);
+            publishSafeArea(Math.max(0,l-p.left),Math.max(0,t-p.top),Math.max(0,r-p.right),Math.max(0,b-p.bottom));
+            return WindowInsets.CONSUMED;
+        }
+        root.setPadding(0,0,0,0);
+        publishSafeArea(l,t,r,b);
+        return in;
+    }
+    void setCutout(boolean extend){
+        if(Build.VERSION.SDK_INT<28||extendCutout==extend)return;
+        extendCutout=extend;
+        Window window=getWindow();
+        WindowManager.LayoutParams params=window.getAttributes();
+        params.layoutInDisplayCutoutMode=!extend?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT:
+            Build.VERSION.SDK_INT>=30?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        window.setAttributes(params);
+        if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<35)window.setDecorFitsSystemWindows(!extend);
+        if(!extend)publishSafeArea(0,0,0,0);
+        root.requestApplyInsets();
     }
     WebResourceResponse local(String mime,InputStream s){
         return new WebResourceResponse(mime,mime.startsWith("text/")||mime.contains("javascript")||mime.contains("json")?"utf-8":null,200,"OK",Collections.singletonMap("Cache-Control","no-store"),s);
     }
     boolean pageKeys=false;
+    Boolean hiddenBars;
+    String windowTheme="";
     int heldKey=-1;
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         int key=e.getKeyCode();
@@ -97,7 +137,7 @@ public final class ReaderActivity extends Activity {
     }
     void event(String code){runOnUiThread(()->{if(view!=null && live)view.evaluateJavascript(code,null);});}
     @Override protected void onPause(){event("window.life&&life(false)");super.onPause();}
-    @Override protected void onResume(){super.onResume();event("window.life&&life(true)");}
+    @Override protected void onResume(){super.onResume();hiddenBars=null;event("window.life&&life(true)");}
     @Override public void onBackPressed(){
         if(!live){super.onBackPressed();return;}
         view.evaluateJavascript("window.backPress?backPress():false",r->{if(!"true".equals(r))moveTaskToBack(true);});
@@ -203,13 +243,17 @@ public final class ReaderActivity extends Activity {
     void image(String key,byte[] data)throws Exception{
         BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(data,0,data.length,opt);
+        if(opt.outWidth<=0||opt.outHeight<=0)throw new IOException(key.startsWith("paper")?"请选择 JPG、PNG 或内含图片的 JSON 文件":"封面文件不是可读取的图片");
         opt.inJustDecodeBounds=false;opt.inSampleSize=1;
         int limit=key.startsWith("paper")?2400:880;
         while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>limit)opt.inSampleSize*=2;
         Bitmap b=BitmapFactory.decodeByteArray(data,0,data.length,opt);
-        if(b==null)throw new IOException("图片无法解码");
+        if(b==null)throw new IOException(key.startsWith("paper")?"无法读取这张背景图，请选择有效的 JPG 或 PNG":"无法读取这张封面，请选择有效图片");
         ByteArrayOutputStream out=new ByteArrayOutputStream();
-        b.compress(Bitmap.CompressFormat.JPEG,92,out);b.recycle();save(key,out.toByteArray());
+        try{
+            if(!b.compress(Bitmap.CompressFormat.JPEG,92,out))throw new IOException("图片保存失败");
+            save(key,out.toByteArray());
+        }finally{b.recycle();}
     }
     void failed(int id,Exception e){
         String message=e.getMessage();
@@ -233,18 +277,27 @@ public final class ReaderActivity extends Activity {
         if(view!=null)view.evaluateJavascript("if(typeof systemChanged==='function')systemChanged()",null);
     }
     public final class Port {
-        @JavascriptInterface public void controls(boolean keys,boolean hide){
+        @JavascriptInterface public void controls(boolean keys,boolean hide,boolean expand){
             runOnUiThread(()->{
                 if(view==null)return;
                 pageKeys=keys;
+                setCutout(hide&&expand);
+                if(hiddenBars!=null&&hiddenBars==hide)return;
                 if(Build.VERSION.SDK_INT>=30){
                     WindowInsetsController bars=getWindow().getInsetsController();
                     if(bars==null)return;
-                    if(hide)bars.hide(WindowInsets.Type.statusBars());else bars.show(WindowInsets.Type.statusBars());
+                    if(hide){
+                        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        bars.hide(WindowInsets.Type.statusBars());
+                    }else{
+                        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
+                        bars.show(WindowInsets.Type.statusBars());
+                    }
                 } else {
                     if(hide)getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
                     else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
                 }
+                hiddenBars=hide;
             });
         }
         @JavascriptInterface public boolean systemDark(){
@@ -256,9 +309,20 @@ public final class ReaderActivity extends Activity {
             runOnUiThread(()->{
                 if(view==null)return;
                 try {
+                    String requested=color+dark;
+                    if(requested.equals(windowTheme))return;
                     int bg=Color.parseColor(color);
                     root.setBackgroundColor(bg);view.setBackgroundColor(bg);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
-                    getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                    if(Build.VERSION.SDK_INT>=30){
+                        WindowInsetsController bars=getWindow().getInsetsController();
+                        int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        if(bars!=null)bars.setSystemBarsAppearance(dark?0:mask,mask);
+                    }else{
+                        View decor=getWindow().getDecorView();
+                        int mask=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        decor.setSystemUiVisibility((decor.getSystemUiVisibility()&~mask)|(dark?0:mask));
+                    }
+                    windowTheme=requested;
                 }catch(IllegalArgumentException ignored){}
             });
         }
@@ -269,7 +333,10 @@ public final class ReaderActivity extends Activity {
                     JSONObject o=new JSONObject(raw);String k=o.optString("key"),r="";
                     switch(op){
                         case "search":case "get":r=decode(fetch(o));break;
-                        case "cover":image(k,fetch(o));break;
+                        case "cover":
+                            // A failed background thumbnail must never report an import error.
+                            try{image(k,fetch(o));r=k;}catch(Exception ignored){r="";}
+                            break;
                         case "write":save(k,o.getString("value").getBytes(StandardCharsets.UTF_8));break;
                         case "erase":file(k).delete();break;
                         default:throw new IOException("无效请求");
@@ -282,22 +349,29 @@ public final class ReaderActivity extends Activity {
     void choose(int id,String raw){
         try{
             if(pending>=0){reply(id,null,"请先完成上次选择");return;}
-            kind=new JSONObject(raw).getString("kind");pending=id;
+            JSONObject options=new JSONObject(raw);
+            kind=options.getString("kind");
+            pickingJSON=kind.startsWith("paper")&&"json".equals(options.optString("format"));
+            pending=id;
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType(kind.endsWith(".jpg")&&!kind.startsWith("paper")?"image/*":"*/*");startActivityForResult(i,32);
+            i.setType(kind.endsWith(".jpg")&&!kind.startsWith("paper")?"image/*":"*/*");
+            if(kind.startsWith("paper"))i.putExtra(Intent.EXTRA_MIME_TYPES,pickingJSON
+                ?new String[]{"application/json","text/json","text/plain","application/octet-stream"}
+                :new String[]{"image/*","application/octet-stream"});
+            startActivityForResult(i,32);
         }catch(Exception e){pending=-1;failed(id,e);}
     }
     @Override protected void onActivityResult(int code,int status,Intent intent){
         super.onActivityResult(code,status,intent);
         if(code!=32||pending<0)return;
-        int id=pending;String mode=kind;pending=-1;
+        int id=pending;String mode=kind;boolean json=pickingJSON;pending=-1;pickingJSON=false;
         if(status!=RESULT_OK||intent==null||intent.getData()==null){reply(id,null,"cancel");return;}
         Uri u=intent.getData();
         disk.execute(()->{
             try{
                 boolean font=mode.equals("font");
                 byte[] b=bytes(getContentResolver().openInputStream(u),font?100000000:mode.endsWith(".jpg")?40000000:20000000);
-                if(mode.endsWith(".jpg")){image(mode,mode.startsWith("paper")?wallpaperBytes(b):b);reply(id,mode,null);return;}
+                if(mode.endsWith(".jpg")){image(mode,json?wallpaperBytes(b):b);reply(id,mode,null);return;}
                 String name="本地书籍";
                 try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}
                 if(font){
