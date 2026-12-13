@@ -54,6 +54,33 @@ enum Resources {
         }
     }
 }
+// Let the foreground reader, offline downloader and look-ahead share one fetch per edition.
+actor ChapterCache {
+    static let shared = ChapterCache()
+    private var loading: [String: Task<String, Error>] = [:]
+    private var recent: [(String,String)] = []
+    func text(_ key:String, fetch:@escaping @Sendable () async throws -> String) async throws -> String {
+        if let hit=recent.first(where:{$0.0==key}) { return hit.1 }
+        if let pending=loading[key] { return try await pending.value }
+        let work=Task { try await fetch() }
+        loading[key]=work
+        defer { loading[key]=nil }
+        let text=try await work.value
+        recent.append((key,text))
+        if recent.count>4 { recent.removeFirst() }
+        return text
+    }
+    func discard(_ id:String) async {
+        let prefix=id+"-"
+        let pending=loading.filter{$0.key.hasPrefix(prefix)}
+        for task in pending.values { task.cancel(); _ = await task.result }
+        recent.removeAll{$0.0.hasPrefix(prefix)}
+        let fm=FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath:Disk.folder.path)) ?? [] where name==id || name.hasPrefix(prefix) {
+            try? fm.removeItem(at:Disk.folder.appendingPathComponent(name))
+        }
+    }
+}
 enum Disk {
     static let folder:URL = {
         #if os(macOS)
@@ -78,6 +105,7 @@ enum Disk {
                 fetched = try await Fetch.split(Fetch.decode(Fetch.data(entry.url)))
             } else { fetched = try await source.chapters(for:entry) }
             guard !fetched.isEmpty else { throw Issue("该版本暂时无法读取，请切换书源") }
+            try Task.checkCancellation()
             try save(fetched,book.dataID)
             return fetched
         }
@@ -88,12 +116,16 @@ enum Disk {
     static func body(_ book:Book,_ chapter:Chapter,_ index:Int) async throws -> String {
         guard let url = chapter.link, let source = book.source else { return chapter.text }
         let key = "\(book.dataID)-\(index)"
-        if let cached = try? read(String.self,folder.appendingPathComponent(key)) { return cached }
-        let spec=url.absoluteString+(chapter.requestOptions.map{","+$0} ?? "")
-        let req=try Rule.request(spec,base:nil)
-        let text = try await source.chapterText(req)
-        try save(text,key)
-        return text
+        return try await ChapterCache.shared.text(key) {
+            if let cached = try? read(String.self,folder.appendingPathComponent(key)) { return cached }
+            let spec=url.absoluteString+(chapter.requestOptions.map{","+$0} ?? "")
+            let req=try Rule.request(spec,base:nil)
+            let text = try await source.chapterText(req)
+            try Task.checkCancellation()
+            guard !text.clean.isEmpty else { throw Issue("章节正文为空") }
+            try save(text,key)
+            return text
+        }
     }
 }
 
@@ -102,9 +134,41 @@ enum Disk {
         var books = Book.originals
         var sources: [Source] = []
     }
-    var state = State() { didSet { persist() } }
+    @ObservationIgnored private var delayedRecord:Task<Void,Never>?
+    @ObservationIgnored private var recording=false
+    var state = State() { didSet { if !recording { persist() } } }
+    func flushPosition() {
+        if delayedRecord != nil { persist() }
+    }
     var message: String?
-    var current: Book?
+    var current: Book? {
+        didSet {
+            guard current==nil, let old=oldValue, !state.books.contains(where:{$0.id==old.id}) else { return }
+            Task { await ChapterCache.shared.discard(old.dataID) }
+        }
+    }
+    func readingCopy(_ entry:Entry,_ source:Source) -> Book {
+        if let saved=state.books.first(where:{$0.entry?.id==entry.id}) { return saved }
+        var rules=source
+        rules.books=nil
+        return Book(title:entry.title,author:entry.author,art:6,entry:entry,source:rules)
+    }
+    func startReading(_ book:Book) {
+        if state.books.contains(where:{$0.id==book.id}) { open(book) }
+        else { current=book }
+    }
+    func keepCurrent() {
+        guard var book=current,!state.books.contains(where:{$0.id==book.id}) else { return }
+        book.lastOpened=Date()
+        state.books.insert(book,at:0)
+        if let cover=book.entry?.cover {
+            Task {
+                if let file=try? await Disk.cover(cover),let i=state.books.firstIndex(where:{$0.id==book.id && $0.dataID==book.dataID}),state.books[i].coverFile==nil {
+                    state.books[i].coverFile=file
+                }
+            }
+        }
+    }
     var details:Book?
     var jobs:[String:Task<Void,Never>] = [:]
     var status:[String:Offline] = [:]
@@ -120,6 +184,7 @@ enum Disk {
         }
     }
     private func persist() {
+        delayedRecord?.cancel(); delayedRecord=nil
         guard writable else { return }
         do { try Disk.save(state,"library.json") } catch { message = error.localizedDescription }
     }
@@ -129,10 +194,24 @@ enum Disk {
         current = state.books[idx]
     }
     func record(_ book:Book, chapter:Int, offset:Int, progress:Double) {
-        guard let idx = state.books.firstIndex(where:{$0.id == book.id}) else { return }
+        guard let idx = state.books.firstIndex(where:{$0.id == book.id && $0.dataID==book.dataID}) else {
+            if var trial=current,trial.dataID==book.dataID {
+                trial.chapter=chapter;trial.offset=offset;trial.progress=progress;current=trial
+            }
+            return
+        }
+        if state.books[idx].chapter==chapter && state.books[idx].offset==offset && state.books[idx].progress==progress { return }
         var copy = state.books[idx]
         copy.chapter = chapter; copy.offset = offset; copy.progress = progress
+        // Coalesce flips instead of encoding every imported rule on the page-turn path.
+        recording=true
         state.books[idx] = copy
+        recording=false
+        delayedRecord?.cancel()
+        delayedRecord=Task { [weak self] in
+            do { try await Task.sleep(for:.milliseconds(850)) } catch { return }
+            self?.persist()
+        }
     }
     func store(_ book:Book,_ chapters:[Chapter]) throws {
         try Disk.save(chapters,book.dataID)
@@ -334,9 +413,13 @@ extension Library {
         let body = try await Disk.body(changed,after[index],index)
         guard !body.clean.isEmpty else { throw Issue("新书源正文为空") }
         try Task.checkCancellation()
-        guard let i = state.books.firstIndex(where:{$0.id==book.id && $0.dataID==book.dataID}) else { throw Issue("书架已更新，请重新打开") }
+        let shelf = state.books.firstIndex(where:{$0.id==book.id && $0.dataID==book.dataID})
+        let reading = current?.dataID==book.dataID
+        guard shelf != nil || reading else { throw Issue("正在阅读的版本已变更") }
         try Disk.save(after,changed.dataID)
-        state.books[i] = changed
+        if let shelf { state.books[shelf] = changed }
+        else { Task { await ChapterCache.shared.discard(book.dataID) } }
+        if reading { current=changed }
         return matched == nil ? "未匹配到同名章节，已按原章序定位到「\(after[index].title)」。" : "已定位到「\(name)」章首。"
     }
 }

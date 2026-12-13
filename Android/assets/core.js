@@ -1,11 +1,15 @@
 'use strict';
 const $=q=>document.getElementById(q),app=$('app'),dock=$('dock'),overlay=$('overlay'),sheet=$('sheet'),reader=$('reader'),menu=$('menu');
 const paths={
+ instant:'M6 2h12q2 0 2 2v16q0 2-2 2H6q-2 0-2-2V4q0-2 2-2M9 18h6',
+ smooth:'M9 4h10q2 0 2 2v14q0 2-2 2H9q-2 0-2-2V6q0-2 2-2M3 17V4q0-2 2-2h11',
+ curl:'M12 22H6q-2 0-2-2V4q0-2 2-2h12q2 0 2 2v10q-2 5-8 8q2-9 8-8',
+ vertical:'M12 2v20M7 7l5-5 5 5M7 17l5 5 5-5',
  shelf:'M4 3h4v18H4zM10 3h3v18h-3zM15 4l3-1 4 17-3 1z',
  search:'M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0',
  stats:'M4 20V10h3v10zM11 20V4h3v16zM18 20v-7h3v7z',
  sources:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
- plus:'M12 5v14M5 12h14',close:'M6 6l12 12M6 18L18 6',back:'M15 5l-7 7 7 7',next:'M9 5l7 7-7 7',
+ minus:'M5 12h14',plus:'M12 5v14M5 12h14',close:'M6 6l12 12M6 18L18 6',back:'M15 5l-7 7 7 7',next:'M9 5l7 7-7 7',
  list:'M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11',
  grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
  book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
@@ -39,11 +43,11 @@ const save=(key,value)=>host('write',{key,value}), readLocal=key=>file('data/'+k
 function toast(t){if(!t||t==='cancel')return;clearTimeout(toastTimer);$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,2500)}
 function handle(e){toast(e.message||String(e));console.warn(e.message)}
 function popup(key,title,html,extra=''){
- $('toast').hidden=true;meter();dialog=key;sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
+ sheet.classList.remove('bookPage','readerPrefs');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
-function closeSheet(){dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';meter()}
-function backPress(){if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(0);return true}return false}
+function closeSheet(){if(dialog==='alternatives')versionOfChoices++;dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';meter()}
+function backPress(){if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(tab===3?sourceReturn:0);return true}return false}
 actions.dismiss=closeSheet;
 overlay.addEventListener('click',e=>{if(e.target===overlay)closeSheet()});
 document.addEventListener('click',async e=>{
@@ -53,10 +57,10 @@ document.addEventListener('click',async e=>{
 const original=[
  ['25192','浮生六记','沈复',6],['25242','野草','鲁迅',7],['1342','傲慢与偏见','简·奥斯汀',8]
 ].map(([id,title,author,art])=>({id,title,author,art,kind:'builtin'}));
-const defaults={font:0,size:19,spacing:9,track:.5,edge:24,theme:0,opacity:24,wall:false};
+const defaults={font:0,size:19,spacing:9,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,volume:false,bothNext:false,turnStyle:"smooth"};
 const db=JSON.parse(localStorage.getItem('library')||'null')||{books:original,marks:{},history:[],days:{},prefs:{...defaults},list:false};
 const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));
-const bookBy=id=>db.books.find(b=>b.id===id);
+const bookBy=id=>db.books.find(b=>b.id===id)||(current?.id===id?current:null);
 const linkFile=(b,suffix)=>'b'+b.id+'_'+(b.ed||0)+'_'+suffix;
 const localImg=k=>'data/'+k;
 function cover(b,w=0){

@@ -5,17 +5,74 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum ReadingFonts {
-    struct Face {
+    struct Face:Codable {
         let name:String
         let postscript:String
+        var file:String?=nil
     }
-    static let faces=[
+    static let standard=[
         Face(name:"思源宋体",postscript:"NotoSerifSC-Regular"),
         Face(name:"苹方",postscript:"PingFangSC-Regular"),
         Face(name:"苹方中黑",postscript:"PingFangSC-Medium"),
     ]
-    static let available = Array(faces.indices)
-    static func selected(_ i:Int)->Face { faces[available.contains(i) ? i:0] }
+    static var directory:URL {
+        #if os(macOS)
+        if let root=ProcessInfo.processInfo.environment["FOLIO_FONTS"] { return URL(fileURLWithPath:root) }
+        #endif
+        return URL.documentsDirectory.appendingPathComponent("ReaderFonts",isDirectory:true)
+    }
+    private static var indexURL: URL { directory.appendingPathComponent("faces.json") }
+    private static var custom:[Face] = (try? JSONDecoder().decode([Face].self,from:Data(contentsOf:indexURL))) ?? []
+    static var faces:[Face] { standard+custom }
+    static func importFile(_ url:URL) throws -> Int {
+        let access=url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let ext=url.pathExtension.lowercased()
+        guard ["ttf","otf","ttc","otc"].contains(ext) else { throw Issue("请选择 TTF、OTF 或字体合集文件") }
+        let bytes=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+        guard bytes>0 && bytes<=100_000_000 else { throw Issue("字体为空或超过 100 MB") }
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        let file=UUID().uuidString+"."+ext
+        let dest=directory.appendingPathComponent(file)
+        try FileManager.default.copyItem(at:url,to:dest)
+        var committed=false
+        defer { if !committed { try? FileManager.default.removeItem(at:dest) } }
+        guard let descriptors=CTFontManagerCreateFontDescriptorsFromURL(dest as CFURL) as? [CTFontDescriptor],!descriptors.isEmpty else {
+            throw Issue("无法识别字形，请检查字体文件")
+        }
+        let entries=descriptors.compactMap { desc -> Face? in
+            guard let ps=CTFontDescriptorCopyAttribute(desc,kCTFontNameAttribute) as? String else { return nil }
+            let font=CTFontCreateWithFontDescriptor(desc,18,nil)
+            return Face(name:CTFontCopyDisplayName(font) as String,postscript:ps,file:file)
+        }
+        let known=available
+        var names=Set(known.map{faces[$0].postscript})
+        let extra=entries.filter{names.insert($0.postscript).inserted}
+        if extra.isEmpty,let duplicate=known.first(where:{ i in entries.contains(where:{$0.postscript==faces[i].postscript}) }) { return duplicate }
+        guard !extra.isEmpty, CTFontManagerRegisterFontsForURL(dest as CFURL,.process,nil) else { throw Issue("系统无法注册此字体，可能已安装或文件不兼容") }
+        do {
+            let first=faces.count
+            let updated=custom+extra
+            try JSONEncoder().encode(updated).write(to:indexURL,options:.atomic)
+            custom=updated
+            committed=true
+            return first
+        } catch { CTFontManagerUnregisterFontsForURL(dest as CFURL,.process,nil);throw error }
+    }
+    private static let registered:Set<Int> = Set(faces.indices.filter { n in
+        let face=faces[n]
+        guard let name=face.file else { return true }
+        let url=directory.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath:url.path) {
+            CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
+        }
+        return (CTFontCopyPostScriptName(CTFontCreateWithName(face.postscript as CFString,18,nil)) as String)==face.postscript
+    })
+    static var available:[Int] { faces.indices.filter { registered.contains($0) || $0>=standard.count && isRegistered(faces[$0]) } }
+    private static func isRegistered(_ face:Face) -> Bool {
+        (CTFontCopyPostScriptName(CTFontCreateWithName(face.postscript as CFString,18,nil)) as String)==face.postscript
+    }
+    static func selected(_ i:Int)->Face { faces[faces.indices.contains(i) && (registered.contains(i) || isRegistered(faces[i])) ? i:0] }
 }
 
 enum Paper: Int, CaseIterable, Codable {
@@ -41,14 +98,20 @@ struct PageLayout: Equatable {
 struct Typesetter {
     let engine: CTFramesetter
     let rect:CGPath
+    let opening:CGPath
+    let rule:CGColor
+    let ruleGap:CGFloat
     let content:NSAttributedString
     let start:Int
     var ranges = [CFRange]()
 
     init(title:String,body:String,bounds:CGSize,style:Typography) {
         let heading = NSMutableParagraphStyle()
-        heading.paragraphSpacingBefore = 12
-        heading.paragraphSpacing = 28
+        // Only the opening frame reserves headroom. Keep the original string offsets for bookmarks.
+        let compact=bounds.height<420
+        heading.alignment = .center
+        heading.paragraphSpacing = compact ? 28:min(78,bounds.height*0.108)
+        ruleGap=compact ? 14:24
         heading.lineSpacing = 4
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .justified
@@ -57,8 +120,12 @@ struct Typesetter {
         paragraph.firstLineHeadIndent = (style.size + style.kern)*2
         let family=ReadingFonts.selected(style.font).postscript
         let color = style.paper.ink.cgColor ?? CGColor(gray:0.16,alpha:1)
+        rule=color.copy(alpha:0.68) ?? color
+        let script=ReadingFonts.available.first { ReadingFonts.faces[$0].name.contains("楷") }
+        let titleFace=ReadingFonts.selected(script ?? 0).postscript
+        let titleSize=min(compact ? 22.0:30.0,max(22,style.size+8))
         let data = NSMutableAttributedString(string:title+"\n",attributes:[
-            .font:CTFontCreateWithName("PingFangSC-Semibold" as CFString,style.size+6,nil),
+            .font:CTFontCreateWithName(titleFace as CFString,titleSize,nil),.kern:1.2,
             .paragraphStyle:heading,.foregroundColor:color])
         start = data.length
         let lines = body.split(separator:"\n").map { String($0).clean }.filter { !$0.isEmpty }
@@ -70,9 +137,12 @@ struct Typesetter {
         engine = framesetter
         let path = CGPath(rect:CGRect(origin:.zero,size:bounds),transform:nil)
         rect = path
+        let firstSize=CGSize(width:bounds.width,height:bounds.height-min(bounds.height*0.4,max(42,bounds.height*0.18)))
+        let first=CGPath(rect:CGRect(origin:.zero,size:firstSize),transform:nil)
+        opening=first
         var offset = 0
         while offset<data.length {
-            let frame = CTFramesetterCreateFrame(framesetter,CFRange(location:offset,length:0),path,nil)
+            let frame = CTFramesetterCreateFrame(framesetter,CFRange(location:offset,length:0),offset==0 ? first:path,nil)
             let r = CTFrameGetVisibleStringRange(frame)
             guard r.length>0 else { break }
             ranges.append(r); offset += r.length
@@ -82,7 +152,7 @@ struct Typesetter {
         ranges.lastIndex { $0.location <= offset } ?? 0
     }
     func frame(_ page:Int)->CTFrame {
-        CTFramesetterCreateFrame(engine,CFRange(location:ranges[page].location,length:0),rect,nil)
+        CTFramesetterCreateFrame(engine,CFRange(location:ranges[page].location,length:0),page==0 ? opening:rect,nil)
     }
 }
 struct PrintedPage: View {
@@ -94,7 +164,16 @@ struct PrintedPage: View {
                 cg.textMatrix = .identity
                 cg.translateBy(x:0,y:size.height)
                 cg.scaleBy(x:1,y:-1)
-                CTFrameDraw(layout.frame(page),cg)
+                let frame=layout.frame(page)
+                CTFrameDraw(frame,cg)
+                guard page==0,let lines=CTFrameGetLines(frame) as? [CTLine],
+                      let last=lines.lastIndex(where:{CTLineGetStringRange($0).location < layout.start}) else { return }
+                var point=CGPoint.zero
+                CTFrameGetLineOrigins(frame,CFRange(location:last,length:1),&point)
+                let y=point.y-layout.ruleGap
+                guard y>1 else { return }
+                cg.setStrokeColor(layout.rule);cg.setLineWidth(0.75)
+                cg.move(to:CGPoint(x:0,y:y));cg.addLine(to:CGPoint(x:size.width,y:y));cg.strokePath()
             }
         }.accessibilityElement(children:.ignore)
         .accessibilityLabel((layout.content.string as NSString).substring(with:NSRange(location:layout.ranges[page].location,length:layout.ranges[page].length)))
@@ -115,9 +194,35 @@ enum WallpaperFile {
         if (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0) > 40_000_000 {
             throw Issue("图片超过 40 MB，请选择较小的图片")
         }
-        return try Data(contentsOf:url,options:.mappedIfSafe)
+        let bytes=try Data(contentsOf:url)
+        return try imageData(bytes)
     }
 
+    static func imageData(_ bytes:Data) throws -> Data {
+        guard bytes.count<=40_000_000 else { throw Issue("文件超过 40 MB") }
+        let first=bytes.prefix(128).first { ![9,10,13,32,239,187,191].contains($0) }
+        guard first==123 || first==91 || first==34 else { return bytes }
+        func extract(_ item:Any,_ depth:Int)->Data? {
+            guard depth<6 else { return nil }
+            if var text=item as? String {
+                if text.hasPrefix("data:image/"),let comma=text.firstIndex(of:",") { text=String(text[text.index(after:comma)...]) }
+                guard let data=Data(base64Encoded:text,options:.ignoreUnknownCharacters),
+                      CGImageSourceCreateWithData(data as CFData,nil) != nil else { return nil }
+                return data
+            }
+            if let object=item as? [String:Any] {
+                for key in ["image","background","wallpaper","base64","data","imageBase64","backgroundImage","images"] {
+                    if let value=object[key],let result=extract(value,depth+1) { return result }
+                }
+            } else if let array=item as? [Any] {
+                for value in array.prefix(32) { if let data=extract(value,depth+1) { return data } }
+            }
+            return nil
+        }
+        guard let json=try? JSONSerialization.jsonObject(with:bytes,options:.fragmentsAllowed),
+              let data=extract(json,0) else { throw Issue("JSON 需包含 Base64 图片或图片数据地址") }
+        return data
+    }
     static func install(_ data:Data) async throws -> CGImage {
         guard data.count <= 40_000_000 else { throw Issue("图片超过 40 MB，请选择较小的图片") }
         let options:[CFString:Any] = [
@@ -145,7 +250,17 @@ enum WallpaperFile {
     }
 }
 
+enum PaperPrint {
+    static let names=["素笺","书影","牛皮纸"]
+    static let images:[CGImage?]=(1...3).map { n in
+        guard let url=Resources.url("paper\(n)","jpg"),
+              let src=CGImageSourceCreateWithURL(url as CFURL,nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src,0,nil)
+    }
+    static func image(_ n:Int)->CGImage? { (1...3).contains(n) ? images[n-1]:nil }
+}
 @MainActor @Observable final class PageWallpaper {
+    var preset:Int { didSet { defaults.set(preset,forKey:"reader.paperTexture") } }
     private(set) var image:CGImage?
     private(set) var working = false
     private let defaults:UserDefaults
@@ -157,6 +272,7 @@ enum WallpaperFile {
     }
     init(defaults:UserDefaults = .standard) {
         self.defaults = defaults
+        preset=defaults.integer(forKey:"reader.paperTexture")
         strength = defaults.object(forKey:"wallpaperStrength") as? Double ?? 0.22
         enabled = defaults.bool(forKey:"wallpaperEnabled")
     }
@@ -170,9 +286,11 @@ enum WallpaperFile {
         working = true
         defer { working=false }
         image = try await WallpaperFile.install(data)
+        preset=0
         enabled=true
     }
     func reset() {
+        preset=0
         enabled=false
         strength=0.22
     }
@@ -183,7 +301,13 @@ struct ReadingBackground:View {
     let wallpaper:PageWallpaper
     var body:some View {
         paper.background.overlay {
-            if wallpaper.enabled, let image = wallpaper.image {
+            if !wallpaper.enabled,let image=PaperPrint.image(wallpaper.preset) {
+                GeometryReader { proxy in
+                    Image(decorative:image,scale:1).resizable().scaledToFill()
+                        .frame(width:proxy.size.width,height:proxy.size.height).clipped()
+                        .opacity(paper == .night ? 0.075:1)
+                }
+            } else if wallpaper.enabled, let image = wallpaper.image {
                 GeometryReader { proxy in
                     Image(decorative:image,scale:1).resizable().scaledToFill()
                         .frame(width:proxy.size.width,height:proxy.size.height)
@@ -208,9 +332,13 @@ struct BackgroundControls:View {
                 Text("图片背景").font(.subheadline.weight(.medium))
                 Spacer()
                 if reading { ProgressView().controlSize(.small) }
-                PhotosPicker(selection:$photo,matching:.images) { Label("相册",systemImage:"photo") }
-                Button("文件",systemImage:"folder") { files = true }
-            }.buttonStyle(.bordered).disabled(reading)
+                PhotosPicker(selection:$photo,matching:.images) {
+                    Label("相册",systemImage:"photo").padding(.horizontal,13).frame(height:42)
+                }.crystal(Capsule(),press:true)
+                Button { files=true } label:{
+                    Label("文件",systemImage:"folder").padding(.horizontal,13).frame(height:42)
+                }.crystal(Capsule(),press:true)
+            }.buttonStyle(.plain).disabled(reading)
             if wallpaper.image != nil {
                 HStack {
                     Text(wallpaper.enabled ? "淡一点":"使用已选图片").font(.footnote).foregroundStyle(.secondary)
@@ -228,7 +356,7 @@ struct BackgroundControls:View {
             }
             if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
         }
-        .fileImporter(isPresented:$files,allowedContentTypes:[.image]) { result in
+        .fileImporter(isPresented:$files,allowedContentTypes:[.image,.json,.data]) { result in
             switch result {
             case .success(let url): Task { await apply { try await WallpaperFile.read(url) } }
             case .failure(let error): problem=error.localizedDescription
@@ -256,45 +384,206 @@ struct BackgroundControls:View {
     }
 }
 
-struct ReadingOptions:View {
-    @Environment(\.dismiss) private var dismiss
-    let wallpaper:PageWallpaper
-    @State private var chooseFont=false
-    @Binding var style:Typography
-    var body:some View {
-        VStack(spacing:15) {
-            HStack {
-                Text("阅读设置").font(.headline)
-                Spacer()
-                Button("恢复默认") { style = Typography(); wallpaper.reset() }.font(.subheadline)
-                Button("完成") { dismiss() }.font(.subheadline.bold())
-            }
-            HStack(spacing:14) {
-                ForEach(Paper.allCases,id:\.self) { paper in
-                    Button {
-                        style.paper = paper
-                    } label:{
-                        RoundedRectangle(cornerRadius:10).fill(paper.background).frame(height:42)
-                            .overlay {
-                                if style.paper == paper { Image(systemName:"checkmark").foregroundStyle(Color.accentInk).fontWeight(.medium) }
-                            }
-                            .overlay(RoundedRectangle(cornerRadius:10).stroke(style.paper == paper ? Color.accentInk : .secondary.opacity(0.23),lineWidth:style.paper == paper ? 1.6:0.6))
-                    }.buttonStyle(.plain).accessibilityLabel(paper.title)
+enum TurnStyle:String,CaseIterable {
+    case instant,smooth,curl,vertical
+    var title:String { switch self {
+        case .instant:"无动画"
+        case .smooth:"平滑"
+        case .curl:"仿真"
+        case .vertical:"上下滑动"
+    } }
+    var glyph:Path {
+        Path { p in
+            switch self {
+            case .instant:
+                p.addRoundedRect(in:CGRect(x:4.5,y:2,width:15,height:20),cornerSize:CGSize(width:2,height:2))
+                p.move(to:CGPoint(x:9,y:18));p.addLine(to:CGPoint(x:15,y:18))
+            case .smooth:
+                p.addRoundedRect(in:CGRect(x:7,y:4,width:14,height:18),cornerSize:CGSize(width:2,height:2))
+                p.move(to:CGPoint(x:3,y:17));p.addLine(to:CGPoint(x:3,y:4))
+                p.addQuadCurve(to:CGPoint(x:5,y:2),control:CGPoint(x:3,y:2))
+                p.addLine(to:CGPoint(x:16,y:2))
+            case .curl:
+                p.move(to:CGPoint(x:12,y:22));p.addLine(to:CGPoint(x:6,y:22))
+                p.addQuadCurve(to:CGPoint(x:4,y:20),control:CGPoint(x:4,y:22))
+                p.addLine(to:CGPoint(x:4,y:4))
+                p.addQuadCurve(to:CGPoint(x:6,y:2),control:CGPoint(x:4,y:2))
+                p.addLine(to:CGPoint(x:18,y:2))
+                p.addQuadCurve(to:CGPoint(x:20,y:4),control:CGPoint(x:20,y:2))
+                p.addLine(to:CGPoint(x:20,y:14))
+                p.addQuadCurve(to:CGPoint(x:12,y:22),control:CGPoint(x:18,y:19))
+                p.addQuadCurve(to:CGPoint(x:20,y:14),control:CGPoint(x:14,y:13))
+            case .vertical:
+                p.move(to:CGPoint(x:12,y:2));p.addLine(to:CGPoint(x:12,y:22))
+                for y:CGFloat in [2,22] {
+                    p.move(to:CGPoint(x:7,y:y==2 ? 7:17));p.addLine(to:CGPoint(x:12,y:y));p.addLine(to:CGPoint(x:17,y:y==2 ? 7:17))
                 }
             }
+        }
+    }
+}
+struct OptionGlass:ViewModifier {
+    let selected:Bool
+    func body(content:Content)->some View {
+        content.crystal(Capsule(),press:true)
+            .overlay { Capsule().strokeBorder(Color.primary.opacity(selected ? 0.55:0.03),lineWidth:selected ? 1.1:0.6).allowsHitTesting(false) }
+            .shadow(color:.black.opacity(selected ? 0.09:0.025),radius:6,y:3)
+    }
+}
+struct ReadingOptions:View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("reader.pinNavigation") private var pinned=false
+    @AppStorage("reader.hideStatus") private var hideStatus=false
+    @AppStorage("reader.volume") private var volume=false
+    @AppStorage("reader.bothNext") private var bothNext=false
+    @AppStorage("reader.turnStyle") private var turnStyle=TurnStyle.smooth
+    @Bindable var wallpaper:PageWallpaper
+    @State private var chooseFont=false
+    @State private var pickFont=false
+    @State private var fontProblem:String?
+    @State private var importing=false
+    @State private var section=0
+    @State private var resetting=false
+    @Binding var style:Typography
+    private var accent:Color { Color.primary }
+    var body:some View {
+        VStack(spacing:16) {
+            HStack {
+                Text("阅读设置").font(.system(size:21,weight:.bold))
+                Spacer()
+                Button { resetting=true } label:{
+                    Label("恢复默认",systemImage:"arrow.counterclockwise").font(.system(size:13,weight:.medium))
+                        .padding(.horizontal,13).frame(height:38).contentShape(Capsule())
+                }.buttonStyle(.plain).crystal(Capsule(),press:true)
+                Button { dismiss() } label:{
+                    Image(systemName:"checkmark").font(.system(size:16,weight:.semibold)).frame(width:44,height:44)
+                }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("完成")
+            }
+            HStack(spacing:9) {
+                ForEach(0..<3,id:\.self) { i in
+                    Button { section=i } label:{
+                        HStack(spacing:6) {
+                            Image(systemName:["textformat.size","book.pages","sun.max"][i]).font(.system(size:15))
+                            Text(["排版","翻页","显示"][i]).font(.system(size:15,weight:.semibold))
+                        }.frame(maxWidth:.infinity,minHeight:44).contentShape(Capsule())
+                            .foregroundStyle(Color.primary.opacity(section==i ? 1:0.62))
+                            .modifier(OptionGlass(selected:section==i))
+                    }.buttonStyle(.plain).accessibilityAddTraits(section==i ? .isSelected:[])
+                }
+            }.glassGroup(distance:5)
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    switch section {
+                    case 1: turning
+                    case 2: display
+                    default: typography
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4).padding(.horizontal,2)
+            }.scrollIndicators(.hidden)
+        }.padding(.horizontal,20).padding(.top,18).tint(accent)
+        .background((scheme == .dark ? Color(hex:0x121214):Color.white).ignoresSafeArea())
+        .confirmationDialog("恢复默认阅读设置？",isPresented:$resetting,titleVisibility:.visible) {
+            Button("恢复默认",role:.destructive) {
+                style=Typography();pinned=false;hideStatus=false;bothNext=false;volume=false;turnStyle = .smooth;wallpaper.reset()
+            }
+        }
+    }
+    private var turning:some View {
+        Group {
+            HStack(spacing:8) {
+                ForEach(TurnStyle.allCases,id:\.self) { item in
+                    Button { turnStyle=item } label:{
+                        VStack(spacing:9) {
+                            item.glyph.stroke(style:StrokeStyle(lineWidth:1.15,lineCap:.round,lineJoin:.round))
+                                .frame(width:24,height:24).accessibilityHidden(true)
+                            Text(item.title).font(.system(size:14,weight:turnStyle==item ? .medium:.regular))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                            Capsule().fill(turnStyle==item ? accent:Color.clear).frame(width:18,height:2)
+                        }.frame(maxWidth:.infinity,minHeight:79).contentShape(Rectangle())
+                            .foregroundStyle(turnStyle==item ? accent:Color.primary.opacity(0.68))
+                    }.buttonStyle(.plain).accessibilityAddTraits(turnStyle==item ? .isSelected:[])
+                }
+            }
+            Text(turnStyle == .vertical ? "上滑下一页，下滑上一页。轻点中间打开菜单。" : "左滑下一页，右滑上一页。轻点中间打开菜单。")
+                .font(.footnote).foregroundStyle(.secondary)
+            HStack { Text("轻点左右两侧均翻到下一页");Spacer();Toggle("轻点左右两侧均翻到下一页",isOn:$bothNext).labelsHidden() }.frame(minHeight:48)
+            Divider()
+            HStack { Text("音量键翻页");Spacer();Toggle("音量键翻页",isOn:$volume).labelsHidden() }.frame(minHeight:48)
+            Text("音量减翻到下一页，音量加返回上一页。iPhone 会同时调整音量，达到上下限后同向按键无效。")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.font(.system(size:16)).toggleStyle(.switch)
+    }
+    private var currentPaper:Int {
+        wallpaper.enabled ? -1 : (wallpaper.preset>0 ? 10+wallpaper.preset:style.paper.rawValue)
+    }
+    private func swatch(_ id:Int,name:String,ink:Color,action:@escaping ()->Void, @ViewBuilder fill:()->some View)->some View {
+        let selected=currentPaper==id
+        return Button(action:action) {
+            Color.clear.frame(width:68,height:44)
+                .background { fill() }.clipShape(Capsule())
+                .overlay { Capsule().strokeBorder(selected ? accent:Color.secondary.opacity(0.24),lineWidth:selected ? 1.7:0.7) }
+                .overlay {
+                    if selected { Image(systemName:"checkmark").font(.system(size:15,weight:.semibold)).foregroundStyle(ink) }
+                }.contentShape(Capsule())
+        }.buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected:[]).id(id)
+    }
+    private var paperStrip:some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing:10) {
+                    ForEach(Paper.allCases,id:\.self) { paper in
+                        swatch(paper.rawValue,name:paper.title,ink:paper.ink) {
+                            style.paper=paper;wallpaper.preset=0;wallpaper.enabled=false
+                        } fill:{ paper.background }
+                        if paper == .oat {
+                            ForEach(1...PaperPrint.names.count,id:\.self) { n in
+                                if let image=PaperPrint.image(n) {
+                                    swatch(10+n,name:PaperPrint.names[n-1],ink:Color(hex:0x3D3227)) {
+                                        wallpaper.preset=n;wallpaper.enabled=false
+                                        if style.paper != .night { style.paper = .oat }
+                                    } fill:{ Image(decorative:image,scale:1).resizable().scaledToFill() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize,axes:.horizontal)
+            .onChange(of:currentPaper,initial:true) { _,id in
+                if id >= 0 { proxy.scrollTo(id) }
+            }
+        }.frame(height:46)
+    }
+    private var display:some View {
+        Group {
+            HStack { Text("隐藏系统状态栏");Spacer();Toggle("隐藏系统状态栏",isOn:$hideStatus).labelsHidden() }.frame(minHeight:46)
+            HStack { Text("常驻书名操作栏");Spacer();Toggle("常驻书名操作栏",isOn:$pinned).labelsHidden() }.frame(minHeight:46)
+            Divider()
+            Text("阅读背景").font(.headline)
+            paperStrip
             BackgroundControls(style:style,wallpaper:wallpaper)
+        }.toggleStyle(.switch)
+    }
+    private var typography:some View {
+        Group {
             Button { chooseFont=true } label:{
                 HStack {
-                    Text("字体").font(.system(size:15))
+                    Text("正文字体").font(.system(size:15))
                     Spacer()
                     let face=ReadingFonts.selected(style.font)
-                    Text(face.name).font(.custom(face.postscript,size:18))
+                    Text(face.name).font(.custom(face.postscript,size:18)).lineLimit(1)
                     Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                }.padding(.horizontal,14).frame(height:44).background(.secondary.opacity(0.07),in:RoundedRectangle(cornerRadius:13)).contentShape(Rectangle())
+                }.padding(.horizontal,17).frame(height:54).crystal(Capsule(),press:true)
             }.buttonStyle(.plain)
             .sheet(isPresented:$chooseFont) {
                 VStack(spacing:0) {
-                    HStack { Text("正文字体").font(.headline);Spacer();Button("完成") { chooseFont=false } }.padding(20)
+                    HStack {
+                        Text("正文字体").font(.headline);Spacer()
+                        Button { pickFont=true } label:{ Label("导入",systemImage:"plus") }.disabled(importing)
+                        Button("完成") { chooseFont=false }.padding(.leading,10)
+                    }.padding(20)
+                    if importing { ProgressView("导入字体…") }
+                    if let fontProblem { Text(fontProblem).font(.caption).foregroundStyle(.red).padding(.horizontal) }
                     ScrollView {
                         VStack(spacing:4) {
                             ForEach(ReadingFonts.available,id:\.self) { i in
@@ -306,29 +595,71 @@ struct ReadingOptions:View {
                                             Text("行到水穷处，坐看云起时。").font(.custom(face.postscript,size:19)).lineLimit(1).minimumScaleFactor(0.72)
                                         }
                                         Spacer()
-                                        if style.font==i { Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentInk) }
+                                        if style.font==i { Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.primary) }
                                     }.padding(.horizontal,14).frame(height:72)
-                                        .background(style.font==i ? Color.accentInk.opacity(0.08):.clear,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
+                                        .background(style.font==i ? Color.primary.opacity(0.08):.clear,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             }
                         }.padding(.horizontal,12)
+                    }
+                }.fileImporter(isPresented:$pickFont,allowedContentTypes:[.font]+["otf","ttf","ttc","otc"].compactMap { UTType(filenameExtension:$0) }) { result in
+                    guard case .success(let url)=result else { return }
+                    importing=true; fontProblem=nil
+                    Task { @MainActor in
+                        defer { importing=false }
+                        do {
+                            style.font=try ReadingFonts.importFile(url)
+                            chooseFont=false
+                        } catch { fontProblem=error.localizedDescription }
                     }
                 }.presentationDetents([.height(535),.large]).presentationDragIndicator(.visible)
                 #if os(macOS)
                 .frame(width:385,height:550)
                 #endif
             }
-            row("字号",$style.size,14...32,1)
-            row("字距",$style.kern,0...4,0.5)
-            row("行距",$style.spacing,2...18,1)
-            row("边距",$style.margin,14...42,2)
-        }.padding(24).tint(.accentInk)
+            VStack(spacing:4) {
+                row("字号",$style.size,14...32,1)
+                row("行距",$style.spacing,2...18,1)
+                row("字距",$style.kern,0...4,0.5)
+                row("边距",$style.margin,14...42,2)
+            }
+        }
     }
     func row(_ title:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ step:Double)->some View {
-        HStack(spacing:18) {
-            Text(title).font(.system(size:15))
-            Slider(value:value,in:range,step:step).accessibilityLabel(title)
-            Text(value.wrappedValue.formatted()).font(.system(size:14).monospacedDigit()).foregroundStyle(.secondary).frame(width:32)
-        }
+        HStack(spacing:5) {
+            VStack(alignment:.leading,spacing:4) {
+                Text(title).font(.system(size:15,weight:.medium))
+                Text(value.wrappedValue.formatted()).font(.system(size:13).monospacedDigit()).foregroundStyle(accent)
+            }.frame(width:44,alignment:.leading)
+            stepButton(title,"minus",value,range,-step)
+            GeometryReader { g in
+                let travel=max(1,g.size.width-24)
+                let fraction=(value.wrappedValue-range.lowerBound)/(range.upperBound-range.lowerBound)
+                ZStack(alignment:.leading) {
+                    Capsule().fill(.secondary.opacity(0.16)).frame(height:5)
+                    Capsule().fill(accent).frame(width:12+travel*fraction,height:5)
+                    Circle().fill(.white).frame(width:24,height:24)
+                        .shadow(color:.black.opacity(0.18),radius:4,y:2)
+                        .overlay(Circle().stroke(accent.opacity(0.15),lineWidth:0.7)).offset(x:travel*fraction)
+                }.frame(height:44).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0).onChanged { event in
+                    let f=max(0,min(1,(event.location.x-12)/travel))
+                    let next=range.lowerBound+(Double(f)*(range.upperBound-range.lowerBound)/step).rounded()*step
+                    if value.wrappedValue != next { value.wrappedValue=next }
+                })
+            }.frame(height:44).accessibilityElement().accessibilityLabel(title)
+                .accessibilityValue(value.wrappedValue.formatted())
+                .accessibilityAdjustableAction { direction in
+                    value.wrappedValue=min(range.upperBound,max(range.lowerBound,value.wrappedValue+(direction == .increment ? step:-step)))
+                }
+            stepButton(title,"plus",value,range,step)
+        }.frame(minHeight:60)
+    }
+    func stepButton(_ title:String,_ symbol:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ delta:Double)->some View {
+        let next=min(range.upperBound,max(range.lowerBound,value.wrappedValue+delta))
+        return Button { value.wrappedValue=next } label:{
+            Image(systemName:symbol).font(.system(size:14,weight:.medium)).frame(width:33,height:33)
+                .crystal(Circle(),press:true).frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(next==value.wrappedValue).accessibilityLabel((delta>0 ? "增大":"减小")+title)
     }
 }

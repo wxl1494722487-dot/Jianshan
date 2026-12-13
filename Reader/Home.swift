@@ -1,15 +1,18 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import ImageIO
 
 enum SectionTab:Int,CaseIterable {
-    case shelf,find,stats,sources
-    var title:String { ["书架","找书","统计","书源"][rawValue] }
-    var symbol:String { ["books.vertical","magnifyingglass","chart.bar","square.stack.3d.up"][rawValue] }
+    case shelf,stats
+    var title:String { ["书架","统计"][rawValue] }
+    var symbol:String { ["books.vertical","chart.bar"][rawValue] }
 }
 extension View {
     @ViewBuilder func crystal<S:Shape>(_ shape:S, press:Bool = false) -> some View {
         if #available(iOS 26, macOS 26, *) {
             self.glassEffect(.regular.interactive(press),in:shape)
+                .background(.background.opacity(0.34),in:shape)
+                .overlay { shape.stroke(Color.primary.opacity(0.08),lineWidth:0.65).allowsHitTesting(false) }
         } else {
             self.background(.ultraThinMaterial,in:shape)
                 .overlay(shape.stroke(.white.opacity(0.36),lineWidth:0.7))
@@ -38,13 +41,13 @@ struct FloatingDock:View {
                 Button {
                     withAnimation(reduce ? nil:.snappy(duration:0.32)) { tab=item }
                 } label:{
-                    VStack(spacing:3) {
+                    HStack(spacing:7) {
                         Image(systemName:item.symbol).symbolVariant(tab==item ? .fill:.none)
                             .font(.system(size:20,weight:.regular)).frame(height:23)
-                        Text(item.title).font(.system(size:11,weight:.medium))
+                        Text(item.title).font(.system(size:14,weight:.semibold))
                     }
                     .foregroundStyle(tab==item ? Color.accentInk:Color.primary.opacity(0.78))
-                    .frame(maxWidth:.infinity).frame(height:52).contentShape(Capsule())
+                    .frame(maxWidth:.infinity).frame(height:48).contentShape(Capsule())
                     .background {
                         if tab==item {
                             Capsule().fill(Color.accentInk.opacity(0.115))
@@ -55,7 +58,7 @@ struct FloatingDock:View {
                 }.buttonStyle(.plain).accessibilityAddTraits(tab==item ? .isSelected:[])
             }
         }
-        .padding(5).frame(maxWidth:336).crystal(Capsule(),press:true)
+        .padding(5).frame(maxWidth:218).crystal(Capsule(),press:true)
         .sensoryFeedback(.selection,trigger:tab)
         .simultaneousGesture(DragGesture(minimumDistance:8)
             .updating($slide){ v,state,_ in state = min(88,max(-88,v.translation.width*0.78)) }
@@ -70,30 +73,52 @@ struct FloatingDock:View {
 }
 struct Home:View {
     @Environment(Library.self) var library
+    private enum Destination:Hashable { case find,sources }
+    @State private var path:[Destination]=[]
     @State private var tab = SectionTab.shelf
+    @AppStorage("app.appearance") private var mode=AppAppearance.system
+    @Environment(\.colorScheme) private var scheme
+    @State private var pendingRead:Book?
     @State private var picking = false
     @State private var wantsSource = false
     @State private var link = ""
     @State private var askLink = false
     var body:some View {
         @Bindable var library = library
-        ZStack(alignment:.bottom) {
-            Group {
-                switch tab {
-                case .shelf:
-                    Shelf(find:{ withAnimation(.snappy) { tab = .find } },add:{wantsSource = false; picking = true})
-                case .find: FindBooks(toSources:{tab = .sources})
-                case .stats: ReadingStats()
-                case .sources:
-                    SourceList(file:{wantsSource = true;picking = true},url:{askLink = true})
+        NavigationStack(path:$path) {
+            ZStack(alignment:.bottom) {
+                Group {
+                    switch tab {
+                    case .shelf:
+                        Shelf(find:{path.append(.find)},sources:{path.append(.sources)},add:{wantsSource=false;picking=true})
+                    case .stats: ReadingStats()
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity).transition(.opacity)
+                FloatingDock(tab:$tab)
+            }
+            #if os(iOS)
+            .toolbar(.hidden,for:.navigationBar)
+            #endif
+            .navigationDestination(for:Destination.self) { destination in
+                Group {
+                    switch destination {
+                    case .find: FindBooks(toSources:{path.append(.sources)})
+                    case .sources: SourceList(file:{wantsSource=true;picking=true},url:{askLink=true})
+                    }
                 }
-            }.frame(maxWidth:.infinity,maxHeight:.infinity)
-             .transition(.opacity)
-            FloatingDock(tab:$tab)
+                .navigationTitle(destination == .find ? "找书":"书源管理")
+                #if os(iOS)
+                .toolbar(.visible,for:.navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+            }
         }
         .tint(.accentInk)
         .overlay { if library.busy { ZStack { Color.black.opacity(0.08).ignoresSafeArea(); ProgressView("正在载入").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) } } }
-        .sheet(item:$library.details) { book in BookDetails(original:book) }
+        .preferredColorScheme(mode.scheme)
+        .sheet(item:$library.details,onDismiss:{
+            if let pendingRead { library.open(pendingRead);self.pendingRead=nil }
+        }) { book in BookDetails(original:book,onRead:{pendingRead=$0}) }
         .fileImporter(isPresented:$picking,allowedContentTypes:wantsSource ? [.json,.plainText]:[.plainText]) { result in
             do {
                 let url = try result.get()
@@ -118,9 +143,9 @@ struct Home:View {
             Button("好") { library.message = nil }
         } message:{ Text(library.message ?? "") }
         #if os(iOS)
-        .fullScreenCover(item:$library.current) { book in Reader(book:book) }
+        .fullScreenCover(item:$library.current) { book in ReadingSession(initial:book,night:(mode.scheme ?? scheme) == .dark) }
         #else
-        .sheet(item:$library.current) { book in Reader(book:book).frame(width:393,height:760) }
+        .sheet(item:$library.current) { book in ReadingSession(initial:book,night:(mode.scheme ?? scheme) == .dark).frame(width:393,height:760) }
         #endif
     }
 }
@@ -137,7 +162,7 @@ struct SourceList:View {
             (keyword.isEmpty || $0.name.localizedCaseInsensitiveContains(keyword))
         }
         VStack(alignment:.leading,spacing:0) {
-            Text("书源").font(.system(size:30,weight:.bold)).padding(22)
+            Color.clear.frame(height:12)
             HStack(spacing:14) {
                 Button(action:file) { Label("导入文件",systemImage:"doc.badge.plus").frame(maxWidth:.infinity) }
                 Button(action:url) { Label("导入链接",systemImage:"link").frame(maxWidth:.infinity) }
@@ -181,31 +206,133 @@ struct SearchCover:View {
         AsyncImage(url:entry.cover) { phase in
             if let image=phase.image { image.resizable().scaledToFill() }
             else {
-                ZStack {
-                    LinearGradient(colors:[Color(hex:0x334554),Color(hex:0x627989)],startPoint:.topLeading,endPoint:.bottomTrailing)
-                    Text(entry.title).font(.custom("NotoSerifSC-Regular",size:width*0.19)).foregroundStyle(.white).lineLimit(4).multilineTextAlignment(.center).padding(7)
-                }
+                Cover(book:Book(title:entry.title,author:entry.author,art:4)).frame(width:width)
             }
         }.frame(width:width,height:width*1.43).clipShape(RoundedRectangle(cornerRadius:5))
             .shadow(color:.black.opacity(0.12),radius:4,y:3)
     }
 }
+// Keep the artwork, typography and actions consistent across all three entry points.
+private struct BookPage<Art:View,SourceAction:View,Content:View,Actions:View>:View {
+    let title:String
+    let author:String
+    var busy=false
+    @ViewBuilder let art:(CGFloat)->Art
+    @ViewBuilder let source:()->SourceAction
+    @ViewBuilder let content:()->Content
+    @ViewBuilder let actions:()->Actions
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    private var night:Bool { scheme == .dark }
+    private var base:Color { night ? Color(hex:0x121214):.white }
+    var body:some View {
+        GeometryReader { g in
+            let width=min(184,max(120,min(g.size.width*0.415,g.size.height*0.218)))
+            ZStack(alignment:.topTrailing) {
+                base.ignoresSafeArea()
+                VStack(spacing:0) {
+                    ScrollView {
+                        VStack(spacing:0) {
+                            art(width)
+                                .shadow(color:.black.opacity(night ? 0.46:0.23),radius:15,x:0,y:12)
+                                .padding(.top,52).padding(.bottom,27)
+                                .frame(maxWidth:.infinity)
+                            Text(title).font(.custom("NotoSerifSC-Regular",size:27,relativeTo:.title))
+                                .fontWeight(.semibold).multilineTextAlignment(.center).padding(.horizontal,24)
+                                .accessibilityAddTraits(.isHeader)
+                            if !author.isEmpty {
+                                Text(author).font(.system(size:15)).tracking(1.2).foregroundStyle(Color(hex:night ? 0xC0C0C3:0x606063))
+                                    .multilineTextAlignment(.center).padding(.horizontal,22).padding(.top,7)
+                            }
+                            source().padding(.top,16).padding(.horizontal,24)
+                            VStack(alignment:.leading,spacing:17) { content() }
+                                .frame(maxWidth:590,alignment:.leading).padding(.horizontal,25).padding(.vertical,26)
+                        }.frame(maxWidth:.infinity)
+                    }.scrollIndicators(.hidden)
+                    HStack(spacing:13) { actions() }.glassGroup()
+                        .padding(.horizontal,22).padding(.vertical,13)
+                        .background(LinearGradient(colors:[base.opacity(0),base.opacity(0.96),base],startPoint:.top,endPoint:.bottom)
+                            .padding(.top,-24).ignoresSafeArea(edges:.bottom).allowsHitTesting(false))
+                }
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                Button { dismiss() } label:{
+                    Image(systemName:"xmark").font(.system(size:16,weight:.medium))
+                        .frame(width:44,height:44).contentShape(Circle())
+                }.buttonStyle(.plain)
+                    .crystal(Circle(),press:true)
+                    .padding(.top,12).padding(.trailing,17)
+                    .accessibilityLabel("关闭详情").disabled(busy)
+            }
+        }.foregroundStyle(Color.primary)
+        .tint(Color.primary)
+        #if os(macOS)
+        .frame(width:393,height:760)
+        #endif
+    }
+}
+
+private struct EditionLabel:View {
+    let name:String
+    let hint:String
+    var body:some View {
+        HStack(spacing:8) {
+            Image(systemName:"square.stack.3d.up")
+            Text(name).lineLimit(1)
+            if !hint.isEmpty {
+                Text("· "+hint).foregroundStyle(.secondary).fixedSize()
+                Image(systemName:"chevron.down").font(.caption.bold())
+            }
+        }.font(.system(size:14,weight:.medium)).padding(.horizontal,16).frame(minHeight:44)
+            .crystal(Capsule(),press:!hint.isEmpty).contentShape(Capsule())
+    }
+}
+
+private struct BookAction:View {
+    let title:String
+    let icon:String
+    var primary=false
+    let action:()->Void
+    private var label:some View {
+        Label(title,systemImage:icon).font(.system(size:16,weight:.semibold))
+            .frame(maxWidth:.infinity,minHeight:52).contentShape(Capsule())
+    }
+    var body:some View {
+        Button(action:action) {
+            label.foregroundStyle(Color.primary.opacity(primary ? 1:0.75))
+                .modifier(OptionGlass(selected:primary))
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct Synopsis:View {
+    @Environment(\.colorScheme) private var scheme
+    let text:String
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("内容简介").font(.system(size:17,weight:.semibold))
+            Text(text).font(.system(size:16)).lineSpacing(7).foregroundStyle(Color(hex:scheme == .dark ? 0xC0C0C3:0x4C4C4F))
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        }
+    }
+}
+
 struct HitRow:View {
     let hit:BookHit
     let count:Int
     @State private var extra:Entry?
     var body:some View {
         let entry=extra?.id == hit.entry.id && (extra?.cover != nil || hit.entry.cover==nil) ? (extra ?? hit.entry) : hit.entry
-        HStack(alignment:.top,spacing:15) {
-            SearchCover(entry:entry,width:76)
+        HStack(alignment:.center,spacing:16) {
+            SearchCover(entry:entry,width:84)
             VStack(alignment:.leading,spacing:6) {
-                Text(entry.title).font(.system(size:17,weight:.semibold)).lineLimit(2)
+                Text(entry.title).font(.system(size:19,weight:.semibold,design:.serif)).lineLimit(2)
                 Text(entry.author.isEmpty ? "作者未提供":entry.author).font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
                 Text(entry.intro?.clean.isEmpty==false ? entry.intro!:"暂无简介").font(.system(size:13)).lineLimit(2).foregroundStyle(.secondary)
-                Text(count>1 ? "\(count) 个来源 · 查看版本":hit.source.name).font(.caption).lineLimit(1).foregroundStyle(Color.accentInk)
+                Label(count>1 ? "\(count) 个来源 · 查看版本":hit.source.name,systemImage:"square.stack.3d.up").font(.caption.weight(.medium)).lineLimit(1).foregroundStyle(Color.accentInk)
             }
             Spacer(minLength:0)
-        }.contentShape(Rectangle()).padding(.vertical,11)
+        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+        .crystal(RoundedRectangle(cornerRadius:24),press:true).contentShape(Rectangle()).padding(.vertical,5)
         .task(id:hit.id) {
             extra=nil
             if hit.entry.cover == nil || hit.entry.intro?.clean.isEmpty != false || hit.entry.author.isEmpty {
@@ -227,71 +354,45 @@ struct HitDetail:View {
     var entry:Entry { extra ?? hit.entry }
     var saved:Book? { library.state.books.first{$0.entry?.id==entry.id} }
     var body:some View {
-        VStack(spacing:0) {
-            HStack {
-                Text("书籍详情").font(.headline)
-                Spacer()
-                Button("完成") { dismiss() }
-            }.padding(20)
-            ScrollView {
-                VStack(alignment:.leading,spacing:16) {
-                    HStack(alignment:.top,spacing:18) {
-                        SearchCover(entry:entry,width:105)
-                        VStack(alignment:.leading,spacing:11) {
-                            Text(entry.title).font(.title2.bold())
-                            Text(entry.author.isEmpty ? "作者未提供":entry.author).foregroundStyle(.secondary)
-                            Text(hit.source.name).font(.caption).foregroundStyle(Color.accentInk)
-                            if loading { ProgressView().controlSize(.small) }
+        BookPage(title:entry.title,author:entry.author) { width in
+            if let saved,saved.coverFile != nil { Cover(book:saved).frame(width:width) }
+            else { SearchCover(entry:entry,width:width) }
+        } source:{
+            if group.editions.count>1 {
+                Menu {
+                    ForEach(group.editions.indices,id:\.self) { n in
+                        let option=group.editions[n]
+                        Button {
+                            if n != selected { extra=nil;selected=n }
+                        } label:{
+                            if n==selected { Label(option.source.name,systemImage:"checkmark") }
+                            else { Text(option.source.name+" · "+option.entry.author) }
                         }
                     }
-                    Divider()
-                    Text("内容简介").font(.headline)
-                    Text(entry.intro?.clean.isEmpty==false ? entry.intro! : (loading ? "正在补全简介…":"该书源暂未提供简介")).font(.body).lineSpacing(6).foregroundStyle(.secondary).textSelection(.enabled)
-                    if hit.source.bookSourceUrl != nil && (hit.source.ruleToc?["chapterList"]?.clean.isEmpty != false || hit.source.ruleContent?["content"]?.clean.isEmpty != false) {
-                        Label("该源缺少目录或正文规则，加入后可换源阅读。",systemImage:"info.circle").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if group.editions.count>1 {
-                        Divider()
-                        Text("选择来源 · \(group.editions.count)").font(.headline)
-                        ForEach(group.editions.indices,id:\.self) { n in
-                            let option=group.editions[n]
-                            Button {
-                                extra=nil
-                                selected=n
-                            } label:{
-                                HStack {
-                                    VStack(alignment:.leading,spacing:4) {
-                                        Text(option.source.name).lineLimit(1)
-                                        Text(option.entry.author).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if n==selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentInk) }
-                                }.padding(.vertical,6).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(21)
+                } label:{ EditionLabel(name:hit.source.name,hint:"\(group.editions.count) 个来源") }
+                .menuIndicator(.hidden).buttonStyle(.plain)
+            } else { EditionLabel(name:hit.source.name,hint:"") }
+        } content:{
+            Synopsis(text:entry.intro?.clean.isEmpty==false ? entry.intro! : (loading ? "正在补全简介…":"该书源暂未提供简介"))
+            if hit.source.bookSourceUrl != nil && (hit.source.ruleToc?["chapterList"]?.clean.isEmpty != false || hit.source.ruleContent?["content"]?.clean.isEmpty != false) {
+                Label("该源缺少目录或正文规则，加入后可换源阅读。",systemImage:"info.circle").font(.footnote).foregroundStyle(.secondary)
             }
-            HStack(spacing:14) {
-                Button { library.add(entry,hit.source) } label:{
-                    Text(saved==nil ? "加入书架":"已在书架").frame(maxWidth:.infinity,minHeight:35)
-                }.buttonStyle(.bordered).disabled(saved != nil)
-                Button {
-                    let book=saved ?? library.add(entry,hit.source)
-                    read(book)
-                    dismiss()
-                } label:{ Text(saved==nil ? "加入并阅读":"开始阅读").frame(maxWidth:.infinity,minHeight:35) }.buttonStyle(.borderedProminent)
-            }.padding(18)
-        }.tint(.accentInk)
+        } actions:{
+            BookAction(title:saved==nil ? "加入书架":"已在书架",icon:saved==nil ? "plus":"checkmark") {
+                library.add(entry,hit.source)
+            }.disabled(saved != nil)
+            BookAction(title:saved==nil ? "阅读":"继续阅读",icon:"book",primary:true) {
+                read(saved ?? library.readingCopy(entry,hit.source))
+                dismiss()
+            }
+        }
         .task(id:hit.id) {
             let item=hit
             loading=true
             let result=try? await item.source.enriched(item.entry)
             if !Task.isCancelled { extra=result;loading=false }
         }
-        #if os(macOS)
-        .frame(width:385,height:585)
-        #endif
+
     }
 }
 
@@ -317,7 +418,7 @@ struct FindBooks:View {
     @State private var loading = false
     @State private var grouped=[SearchGroup]()
     @State private var similar=[SearchGroup]()
-    @State private var errors=[String]()
+    @State private var errors=SearchFailures()
     @State private var completed=0
     @State private var total=0
     @State private var selection:SearchGroup?
@@ -326,7 +427,7 @@ struct FindBooks:View {
     @State private var local=[Book]()
     var body:some View {
         VStack(alignment:.leading,spacing:0) {
-            Text("找书").font(.system(size:30,weight:.bold)).padding(22)
+            Color.clear.frame(height:12)
             HStack {
                 HStack {
                     Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
@@ -385,6 +486,7 @@ struct FindBooks:View {
                     }
                     ForEach(grouped) { group in
                         Button { selection=group } label:{ HitRow(hit:group.best,count:group.editions.count) }.buttonStyle(.plain)
+                            .listRowSeparator(.hidden).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
                     }
                     if grouped.isEmpty && !similar.isEmpty {
                         DisclosureGroup("近似书名 · \(similar.count)") {
@@ -397,26 +499,26 @@ struct FindBooks:View {
                         Text(total==0 ? "还没有启用可搜索的书源" : (stop ? "已停止搜索":completed==errors.count ? "书源暂时无法访问或解析":"已响应的书源中没有匹配项")).foregroundStyle(.secondary)
                     }
                     if !errors.isEmpty {
-                        DisclosureGroup("未能检索 · \(errors.count)") {
+                        DisclosureGroup(errors.summary) {
                             if !loading {
-                                Button("重试所有书源") { Task { await SourceHealth.shared.reset();submit() } }
+                                Button("重试所有书源") { Task { await SourceHealth.shared.reset();await RecentSearch.shared.reset();submit() } }
                             }
-                            ForEach(errors.indices,id:\.self) { n in Text(errors[n]).font(.caption).foregroundStyle(.secondary) }
+                            ForEach(errors.lines,id:\.self) { line in Text(line).font(.caption).foregroundStyle(.secondary) }
                         }.font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 Button(action:toSources) { Label("管理书源",systemImage:"square.stack.3d.up") }.padding(.vertical,10)
-            }.listStyle(.plain).padding(.horizontal,5).contentMargins(.bottom,96,for:.scrollContent).scrollDismissesKeyboard(.immediately)
+            }.listStyle(.plain).padding(.horizontal,5).contentMargins(.bottom,18,for:.scrollContent).scrollDismissesKeyboard(.immediately)
         }.task(id:run) { await search() }
         .sheet(item:$selection,onDismiss:{
-            if let book=pending { pending=nil;library.open(book) }
+            if let book=pending { pending=nil;library.startReading(book) }
         }) { group in HitDetail(group:group) { pending=$0 } }
     }
     func submit() {
         focused=false
         query=input.clean
         history=SearchHistory.adding(query,to:history)
-        grouped=[];similar=[];errors=[];local=[];completed=0;stop=false;run+=1
+        grouped=[];similar=[];errors=SearchFailures();local=[];completed=0;stop=false;run+=1
     }
     func search() async {
         guard !stop,!query.isEmpty else { loading=false;return }
@@ -433,7 +535,7 @@ struct FindBooks:View {
         for await batch in BookSearch.stream(enabled,query) {
             guard !Task.isCancelled else { return }
             completed+=1
-            if let error=batch.failure { errors.append(batch.source.name+" · "+error) }
+            errors.record(batch)
             guard !batch.hits.isEmpty else { continue }
             hits += batch.hits.filter { exact.isEmpty || $0.rank==100 }
             let matches=BookSearch.grouped(hits)
@@ -454,6 +556,7 @@ struct FindBooks:View {
 }
 
 struct ReadingStats:View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(Library.self) private var library
     @State private var week = 0
     @State private var selected:Date?
@@ -516,7 +619,7 @@ struct ReadingStats:View {
                 HStack {
                     Text(all ? "全部阅读" : selected.map { dateText($0)+" 阅读" } ?? (week==0 ? "本周阅读":"当周阅读")).font(.title3.bold())
                     Spacer()
-                    Button(all ? "按周查看":"查看全部") { all.toggle();selected=nil }.buttonStyle(.plain).foregroundStyle(Color.accentInk)
+                    Button(all ? "按周查看":"查看全部") { all.toggle();selected=nil }.buttonStyle(.plain).foregroundStyle(Color.primary)
                 }
                 if grouped.isEmpty {
                     Text(rows.isEmpty ? "打开一本书，阅读时长会自动记录在这里。":"这段时间没有阅读记录。")
@@ -542,7 +645,7 @@ struct ReadingStats:View {
                 Text("仅统计前台正文阅读。打开菜单或离开应用时暂停，3 分钟无操作后暂停，翻页继续计时。")
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(22).padding(.bottom,100)
-        }.background(LinearGradient(colors:[Color.accentInk.opacity(0.15),.clear],startPoint:.topLeading,endPoint:.bottom))
+        }.background((scheme == .dark ? Color(hex:0x121214):Color.white).ignoresSafeArea())
     }
     func metric(_ label:String,_ value:String)->some View {
         VStack(alignment:.leading,spacing:7) {
@@ -560,9 +663,9 @@ struct ReadingStats:View {
                 Button { selected = active ? nil:date; all=false } label:{
                     VStack(spacing:8) {
                         Text(values[n]>0 ? duration(values[n]):" ").font(.system(size:10)).lineLimit(1).minimumScaleFactor(0.65)
-                        Capsule().fill(values[n]>0 ? Color.accentInk.opacity(selected == nil || active ? 0.87:0.32):Color.secondary.opacity(0.16))
+                        Capsule().fill(values[n]>0 ? Color.primary.opacity(selected == nil || active ? 0.87:0.32):Color.secondary.opacity(0.16))
                             .frame(width:16,height:max(4,88*values[n]/peak))
-                        Text(["一","二","三","四","五","六","日"][n]).font(.caption).foregroundStyle(active || calendar.isDateInToday(date) ? Color.accentInk:.secondary)
+                        Text(["一","二","三","四","五","六","日"][n]).font(.caption).foregroundStyle(active || calendar.isDateInToday(date) ? Color.primary:.secondary)
                     }.frame(maxWidth:.infinity).contentShape(Rectangle())
                 }.accessibilityLabel("\(dateText(date))，阅读\(duration(values[n]))")
             }
@@ -582,66 +685,63 @@ struct BookDetails:View {
     @State private var changing = false
     @State private var candidates:[Option] = []
     @State private var proposed:Option?
-    @State private var errors:[String] = []
+    @State private var errors=SearchFailures()
+    @State private var lookupTask:Task<Void,Never>?
+    @State private var checked=0
     struct Option:Identifiable {
         var entry:Entry
         var source:Source
         var id:String { source.id+"|"+entry.id }
     }
-    var book:Book { library.state.books.first(where:{$0.id==original.id}) ?? original }
+    var saved:Book? { library.state.books.first(where:{$0.id==original.id}) }
+    var book:Book { saved ?? (library.current?.id==original.id ? library.current : nil) ?? original }
     var offline:Offline { library.status[book.dataID] ?? Offline() }
     var downloading:Bool { library.jobs[book.dataID] != nil }
+    var onRead:((Book)->Void)? = nil
+    @State private var coverOptions=false
     var body:some View {
-        VStack(spacing:0) {
-            HStack {
-                Text("书籍详情").font(.title2.bold())
-                Spacer()
-                Button("完成") { dismiss() }.disabled(working)
-            }.padding(20)
-            ScrollView {
-                VStack(alignment:.leading,spacing:18) {
-                    HStack(spacing:20) {
-                        Cover(book:book).frame(width:91)
-                        VStack(alignment:.leading,spacing:8) {
-                            Text(book.title).font(.title3.bold()).lineLimit(3)
-                            Text(book.author).foregroundStyle(.secondary)
-                            Text(book.source?.name ?? (book.entry == nil ? "本地藏书":"已导入")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    HStack {
-                        Button("自选封面",systemImage:"photo") { picking = true }
-                        if let url = book.entry?.cover {
-                            Button("书源封面") { setCover(url) }
-                        }
-                        if book.coverFile != nil {
-                            Button("恢复默认") { updateCover(nil) }
-                        }
-                    }.font(.subheadline).buttonStyle(.bordered)
-                    Divider()
-                    downloadView
-                    Divider()
-                    HStack {
-                        Text("切换书源").font(.headline)
-                        Spacer()
-                        Button("搜索其他版本",systemImage:"arrow.triangle.2.circlepath") {
-                            changing=true
-                            query=book.title
-                            search()
-                        }.disabled(downloading || finding || working)
-                    }
-                    if changing { options }
-                    if working { ProgressView("正在验证并保存") }
-                    if !notice.isEmpty { Text(notice).foregroundStyle(.secondary).font(.subheadline) }
-                    if !changing {
-                        Text("换源会尝试匹配原章节，页内位置会回到章首。自选封面和阅读统计会保留。").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.padding(22)
+        BookPage(title:book.title,author:book.author,busy:working) { width in
+            if book.coverFile==nil,let entry=book.entry { SearchCover(entry:entry,width:width) }
+            else { Cover(book:book).frame(width:width) }
+        } source:{
+            Button {
+                changing=true
+                query=book.title
+                search()
+            } label:{ EditionLabel(name:book.source?.name ?? "本地藏书",hint:"换源") }
+                .buttonStyle(.plain).disabled(downloading || finding || working)
+        } content:{
+            if saved != nil {
+                HStack {
+                    Label(book.progress.map { "已读 \(Int($0*100))%" } ?? "未读",systemImage:"book")
+                    Spacer()
+                    Label("\(book.marks?.count ?? 0) 个书签",systemImage:"bookmark")
+                }.font(.subheadline).foregroundStyle(.secondary)
+                if book.entry != nil { downloadView }
+                else { Label("本地可读",systemImage:"checkmark.circle").font(.subheadline).foregroundStyle(.secondary) }
             }
-        }.tint(Color.accentInk)
+            if let intro=book.entry?.intro,!intro.clean.isEmpty { Synopsis(text:intro) }
+            if !notice.isEmpty && !changing { Text(notice).foregroundStyle(.secondary).font(.subheadline) }
+        } actions:{
+            if saved == nil {
+                BookAction(title:"加入书架",icon:"plus") { library.keepCurrent() }.disabled(working)
+            } else {
+                BookAction(title:"更换封面",icon:"photo") { coverOptions=true }.disabled(working)
+            }
+            BookAction(title:library.current == nil ? (book.progress == nil ? "开始阅读":"继续阅读"):"返回阅读",icon:"book",primary:true) {
+                if library.current==nil { onRead?(book) }
+                dismiss()
+            }.disabled(working)
+        }
+        .confirmationDialog("更换封面",isPresented:$coverOptions,titleVisibility:.visible) {
+            Button("从文件中选取") { picking=true }
+            if let url=book.entry?.cover { Button("使用书源封面") { setCover(url) } }
+            if book.coverFile != nil { Button("恢复默认") { updateCover(nil) } }
+        }
         .interactiveDismissDisabled(working)
         .task(id:book.dataID) {
             let target = book
-            guard !downloading else { return }
+            guard saved != nil,!downloading else { return }
             do {
                 let chapters = try await Disk.load(target)
                 let count = await Disk.offline(target,chapters)
@@ -655,7 +755,19 @@ struct BookDetails:View {
         .fileImporter(isPresented:$picking,allowedContentTypes:[.image]) { result in
             do { setCover(try result.get()) } catch { notice=error.localizedDescription }
         }
-        .confirmationDialog("切换书源",isPresented:Binding(get:{proposed != nil},set:{ if !$0 {proposed=nil} }),titleVisibility:.visible,presenting:proposed) { option in
+        .sheet(isPresented:$changing,onDismiss:{ lookupTask?.cancel();lookupTask=nil;finding=false }) {
+            VStack(spacing:14) {
+                HStack {
+                    Text("切换书源").font(.title2.bold())
+                    Spacer()
+                    Button("完成") { changing=false }.disabled(working)
+                }
+                Text("切换时会匹配原章节，从章首继续阅读。").font(.footnote).foregroundStyle(.secondary)
+                if working { ProgressView("正在验证并保存") }
+                if !notice.isEmpty { Text(notice).foregroundStyle(.secondary).font(.subheadline) }
+                ScrollView { options }
+            }.padding(22).interactiveDismissDisabled(working)
+            .confirmationDialog("切换书源",isPresented:Binding(get:{proposed != nil},set:{ if !$0 {proposed=nil} }),titleVisibility:.visible,presenting:proposed) { option in
             Button("切换到「\(option.source.name)」") {
                 working=true
                 Task {
@@ -663,15 +775,17 @@ struct BookDetails:View {
                     do {
                         notice = try await library.replace(book,with:option.entry,from:option.source)
                         changing=false
+                        if library.current?.id==original.id { dismiss() }
                     } catch { notice="换源失败，保留原版本。"+error.localizedDescription }
                 }
             }
         } message:{ option in
             Text("《\(option.entry.title)》 \(option.entry.author)\n请确认是同一本书。将从匹配章节的开头继续阅读。")
         }
-        #if os(macOS)
-        .frame(width:385,height:590)
-        #endif
+            #if os(macOS)
+            .frame(width:380,height:548)
+            #endif
+        }
     }
     var downloadView:some View {
         VStack(alignment:.leading,spacing:10) {
@@ -701,9 +815,9 @@ struct BookDetails:View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 TextField("搜索书名",text:$query).onSubmit { search() }
-                Button("搜索") { search() }.disabled(finding || query.clean.isEmpty)
+                Button("重新搜索") { search(refresh:true) }.disabled(working || query.clean.isEmpty)
             }
-            if finding { ProgressView() }
+            if finding { HStack { ProgressView();Text("已查 \(checked) 条书源 · 找到 \(candidates.count) 个版本").font(.caption).foregroundStyle(.secondary) } }
             ForEach(candidates) { option in
                 Button { proposed=option } label:{
                     VStack(alignment:.leading,spacing:5) {
@@ -713,8 +827,8 @@ struct BookDetails:View {
                 }.buttonStyle(.plain).disabled(working || downloading)
                 Divider()
             }
-            if !errors.isEmpty { DisclosureGroup("未能检索 · \(errors.count)") {
-                ForEach(errors.indices,id:\.self) { i in Text(errors[i]).font(.footnote).foregroundStyle(.secondary) }
+            if !errors.isEmpty { DisclosureGroup(errors.summary) {
+                ForEach(errors.lines,id:\.self) { line in Text(line).font(.footnote).foregroundStyle(.secondary) }
             } }
         }
     }
@@ -731,21 +845,27 @@ struct BookDetails:View {
             catch { notice=error.localizedDescription }
         }
     }
-    func search() {
-        guard !finding, !query.clean.isEmpty else { return }
+    func search(refresh:Bool=false) {
+        guard !working, !query.clean.isEmpty else { return }
+        lookupTask?.cancel()
+        checked=0
         let key = query.clean, current = book.entry?.id
         let sources = library.state.sources.filter(\.searchable)
-        finding=true; candidates=[]; notice="";errors=[]
-        Task {
-            defer { finding=false }
+        finding=true; candidates=[]; notice="";errors=SearchFailures()
+        lookupTask=Task {
+            defer { if !Task.isCancelled { finding=false } }
+            if refresh { await SourceHealth.shared.reset();await RecentSearch.shared.reset() }
             var results=[BookHit]()
             for await batch in BookSearch.stream(sources,key) {
-                if let error=batch.failure { errors.append(batch.source.name+" · "+error) }
+                guard !Task.isCancelled else { return }
+                checked+=1
+                errors.record(batch)
                 guard !batch.hits.isEmpty else { continue }
-                results += batch.hits
+                results += batch.hits.filter { $0.rank==100 }
                 candidates=BookSearch.grouped(results).flatMap(\.editions).filter{$0.entry.id != current}.map { Option(entry:$0.entry,source:$0.source) }
             }
-            if candidates.isEmpty { notice="没有找到其他可用版本，请检查书源或修改搜索词。" }
+            guard !Task.isCancelled else { return }
+            if candidates.isEmpty { notice="没有找到其他同名版本，请检查书源或修改搜索词。" }
         }
     }
 }

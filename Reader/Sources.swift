@@ -140,9 +140,14 @@ enum Fetch {
         let safe = try url.absoluteString.secureURL()
         return try await request(URLRequest(url:safe,timeoutInterval:22),limit:limit)
     }
-    static func request(_ req:URLRequest,limit:Int=20_000_000) async throws->Data {
+    static func request(_ req:URLRequest,limit:Int=20_000_000,rawErrors:Bool=false) async throws->Data {
         guard req.url?.scheme=="https" else { throw Issue("需要 HTTPS") }
-        let (file,response) = try await URLSession.shared.download(for:req)
+        let file:URL,response:URLResponse
+        do { (file,response)=try await URLSession.shared.download(for:req) }
+        catch let error as URLError where !rawErrors && error.code != .cancelled {
+            let reason=SourceHealth.describe(error.code,oldHTTP:false).0
+            throw Issue((req.url?.host ?? "书源")+" · "+reason)
+        }
         if let http=response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { throw Issue("HTTP \(http.statusCode)") }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               http.url?.scheme == "https" else { throw Issue("书源未返回有效内容，请检查网址或稍后重试") }
@@ -480,7 +485,7 @@ extension Source {
     }
     func search(_ query:String,requests:SearchRequests?=nil) async throws -> [Entry] {
         if let books { return books.filter { $0.score(query.normalizedTitle)>0 } }
-        let req = try queryRequest(query)
+        let req = try requests?.prepared[self] ?? queryRequest(query)
         guard let url=req.url else { throw Issue("无效的搜索地址") }
         let data:Data
         if let requests { data=try await requests.load(req,legacy:usesLegacyHTTP) }
@@ -595,27 +600,37 @@ actor SourceHealth {
     func delay(_ host:String)->String? {
         guard let item=blocked[host] else { return nil }
         guard item.until>Date() else { blocked[host]=nil;return nil }
-        return item.reason+"，暂缓访问"
+        return item.reason+"，稍后重试"
     }
     func success(_ host:String) { failures[host]=nil;blocked[host]=nil }
-    func report(_ host:String,_ code:URLError.Code,oldHTTP:Bool)->String {
+    static func describe(_ code:URLError.Code,oldHTTP:Bool)->(String,Bool) {
         let reason:String
         let tls:Bool
         switch code {
-        case .secureConnectionFailed,.appTransportSecurityRequiresSecureConnection:
-            reason=oldHTTP ? "旧 HTTP 地址无法建立 HTTPS 连接":"网站 TLS 连接失败"
+        case .appTransportSecurityRequiresSecureConnection:
+            reason="站点或跳转地址不符合系统 HTTPS 要求";tls=true
+        case .secureConnectionFailed:
+            reason=oldHTTP ? "旧 HTTP 书源升级到 HTTPS 时握手失败":"HTTPS 握手失败，站点或网络中断了安全连接"
             tls=true
-        case .serverCertificateUntrusted,.serverCertificateHasUnknownRoot,.serverCertificateNotYetValid,.serverCertificateHasBadDate:
-            reason="网站证书无效或不受信任";tls=true
+        case .serverCertificateHasBadDate,.serverCertificateNotYetValid:
+            reason="证书不在有效期内，请检查系统时间";tls=true
+        case .serverCertificateUntrusted,.serverCertificateHasUnknownRoot:
+            reason="站点证书不受信任或域名不匹配";tls=true
+        case .networkConnectionLost: reason="网络连接中断";tls=false
         case .cannotFindHost,.dnsLookupFailed: reason="域名无法解析";tls=false
         case .cannotConnectToHost: reason="网站无法连接";tls=false
         case .timedOut: reason="网站连接超时";tls=false
-        case .notConnectedToInternet: return "当前网络不可用"
-        default: return URLError(code).localizedDescription
+        case .notConnectedToInternet: return ("当前网络不可用",false)
+        default: return (URLError(code).localizedDescription,false)
         }
+        return (reason,tls)
+    }
+    func report(_ host:String,_ code:URLError.Code,oldHTTP:Bool)->String {
+        let (reason,tls)=Self.describe(code,oldHTTP:oldHTTP)
+        guard code != .notConnectedToInternet,code != .cancelled else { return reason }
         failures[host,default:0]+=1
         if tls || failures[host,default:0]>=2 {
-            blocked[host]=(Date().addingTimeInterval(tls ? 1800:300),reason)
+            blocked[host]=(Date().addingTimeInterval(tls ? 90:60),reason)
         }
         return reason
     }
@@ -623,7 +638,7 @@ actor SourceHealth {
 
 // Within one search only, download identical requests once and apply each source's own rules.
 actor SearchRequests {
-    private struct Key:Hashable {
+    struct Key:Hashable {
         let url:URL?
         let method:String?
         let body:Data?
@@ -634,12 +649,10 @@ actor SearchRequests {
     }
     private var active=[Key:Task<Data,Error>]()
     private var remaining:[Key:Int]
-    init(_ sources:[Source],_ word:String) {
-        var counts=[Key:Int]()
-        for s in sources where s.searchUrl != nil {
-            if let r=try? s.queryRequest(word) { counts[Key(r),default:0]+=1 }
-        }
-        remaining=counts
+    nonisolated let prepared:[Source:URLRequest]
+    init(_ prepared:[Source:URLRequest]) {
+        self.prepared=prepared
+        remaining=prepared.values.reduce(into:[:]) { $0[Key($1),default:0]+=1 }
     }
     func load(_ request:URLRequest,legacy:Bool) async throws -> Data {
         let host=request.url?.host?.lowercased() ?? ""
@@ -651,10 +664,12 @@ actor SearchRequests {
             task=Task {
                 if let message=await health.delay(host) { throw Issue(message) }
                 do {
-                    let data=try await Fetch.request(request,limit:4_000_000)
+                    let data=try await SearchDownloads.shared.fetch(request)
+                    try Task.checkCancellation()
                     await health.success(host)
                     return data
                 } catch let error as URLError {
+                    try Task.checkCancellation()
                     throw Issue(await health.report(host,error.code,oldHTTP:legacy))
                 }
             }
@@ -668,11 +683,88 @@ actor SearchRequests {
     }
 }
 
+
+// Keep completed searches in memory only. Key by the whole rule so edits invalidate old results.
+actor RecentSearch {
+    static let shared=RecentSearch()
+    private struct Item {
+        let date:Date
+        let hits:[BookHit]
+    }
+    private var saved=[String:[Source:Item]]()
+    private var recent=[String]()
+    private var useful=Set<String>()
+    func reset() { saved.removeAll();recent.removeAll();useful.removeAll() }
+    func prepare(_ sources:[Source],word:String)->([BookSearch.Batch],[Source]) {
+        recent.removeAll{$0==word}
+        recent.append(word)
+        if recent.count>3 { saved[recent.removeFirst()]=nil }
+        var cached=[BookSearch.Batch](),first=[Source](),rest=[Source]()
+        for source in sources {
+            if let item=saved[word]?[source],Date().timeIntervalSince(item.date)<180 {
+                cached.append(.init(source:source,hits:item.hits))
+            } else if source.books != nil || useful.contains(source.id) {
+                first.append(source)
+            } else { rest.append(source) }
+        }
+        return (cached,first+rest)
+    }
+    func save(_ batch:BookSearch.Batch,word:String) {
+        guard recent.contains(word),batch.failure==nil,batch.source.books==nil,batch.hits.count<=80 else { return }
+        if !batch.hits.isEmpty { useful.insert(batch.source.id) }
+        saved[word,default:[:]][batch.source]=Item(date:Date(),hits:batch.hits)
+    }
+}
+
+// A second view may open before the first search finishes. Only the last listener cancels a download.
+actor SearchDownloads {
+    static let shared=SearchDownloads()
+    private struct Flight {
+        let task:Task<Data,Error>
+        var listeners=Set<UUID>()
+    }
+    private var flights=[SearchRequests.Key:Flight]()
+    private func leave(_ key:SearchRequests.Key,_ token:UUID) {
+        guard flights[key]?.listeners.remove(token) != nil else { return }
+        if flights[key]?.listeners.isEmpty==true { flights.removeValue(forKey:key)?.task.cancel() }
+    }
+    func fetch(_ request:URLRequest) async throws->Data {
+        try Task.checkCancellation()
+        let key=SearchRequests.Key(request),token=UUID()
+        let task:Task<Data,Error>
+        if let active=flights[key] { task=active.task }
+        else {
+            task=Task { try await Fetch.request(request,limit:4_000_000,rawErrors:true) }
+            flights[key]=Flight(task:task)
+        }
+        flights[key]?.listeners.insert(token)
+        defer { leave(key,token) }
+        return try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{
+            Task { await self.leave(key,token) }
+        })
+    }
+}
+
+struct SearchFailures {
+    private(set) var count=0
+    private var messages=[String:String]()
+    mutating func record(_ batch:BookSearch.Batch) {
+        guard let error=batch.failure else { return }
+        count+=1
+        let site=batch.site ?? batch.source.name
+        if messages[site]==nil { messages[site]=error }
+    }
+    var isEmpty:Bool { count==0 }
+    var summary:String { "未能检索 · \(messages.count) 个站点 · \(count) 条规则" }
+    var lines:[String] { messages.keys.sorted().map{ $0+" · "+(messages[$0] ?? "") } }
+}
+
 enum BookSearch {
     struct Batch {
         let source:Source
         var hits:[BookHit]=[]
         var failure:String?
+        var site:String?
     }
     static func grouped(_ hits:[BookHit])->[SearchGroup] {
         let exact=hits.contains{$0.rank==100}
@@ -719,7 +811,7 @@ enum BookSearch {
                 return BookHit(entry:entry,source:source,rank:score)
             }
             return Batch(source:source,hits:hits)
-        } catch { return Batch(source:source,failure:error.localizedDescription) }
+        } catch { return Batch(source:source,failure:error.localizedDescription,site:requests?.prepared[source]?.url?.host) }
     }
     static func stream(_ sources:[Source],_ query:String)->AsyncStream<Batch> {
         AsyncStream { continuation in
@@ -728,18 +820,35 @@ enum BookSearch {
                 let key=query.normalizedTitle
                 guard !key.isEmpty else { return }
                 let word=query.trimmingCharacters(in:CharacterSet(charactersIn:"《》「」").union(.whitespacesAndNewlines))
-                let enabled=sources.filter(\.searchable)
-                let requests=SearchRequests(enabled,word)
-                await withTaskGroup(of:Batch.self) { group in
-                    var next = enabled.makeIterator()
-                    for _ in 0..<12 {
-                        guard let source=next.next() else { break }
-                        group.addTask { await lookup(source,word,key,requests:requests) }
-                    }
-                    for await batch in group {
-                        if Task.isCancelled { group.cancelAll();break }
-                        continuation.yield(batch)
-                        if let source=next.next() { group.addTask { await lookup(source,word,key,requests:requests) } }
+                let (cached,pending)=await RecentSearch.shared.prepare(sources.filter(\.searchable),word:word)
+                for batch in cached { continuation.yield(batch) }
+                guard !Task.isCancelled,!pending.isEmpty else { return }
+                var prepared=[Source:URLRequest]()
+                // One lane per host. Repeated rules on a slow site never occupy other lanes.
+                var lanes=[[Source]](),indices=[String:Int]()
+                for source in pending {
+                    guard !Task.isCancelled else { return }
+                    if source.searchUrl != nil { prepared[source]=try? source.queryRequest(word) }
+                    let host=prepared[source]?.url?.host?.lowercased() ?? source.id
+                    if let index=indices[host] { lanes[index].append(source) }
+                    else { indices[host]=lanes.count;lanes.append([source]) }
+                }
+                let requests=SearchRequests(prepared)
+                await withTaskGroup(of:Void.self) { group in
+                    var active=0
+                    for lane in lanes {
+                        if active==32 { await group.next();active-=1 }
+                        guard !Task.isCancelled else { break }
+                        active+=1
+                        group.addTask {
+                            for source in lane {
+                                guard !Task.isCancelled else { return }
+                                let batch=await lookup(source,word,key,requests:requests)
+                                guard !Task.isCancelled else { return }
+                                await RecentSearch.shared.save(batch,word:word)
+                                continuation.yield(batch)
+                            }
+                        }
                     }
                 }
             }

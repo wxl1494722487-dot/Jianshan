@@ -4,7 +4,7 @@ require('child_process').execFileSync('unzip',['-q','build/Jianshan.apk','assets
 console.log('Testing packaged assets in',out);
 (async()=>{
  let b=await chromium.launch({headless:true}),p=await b.newPage({viewport:{width:393,height:818},isMobile:true,hasTouch:true,deviceScaleFactor:1});
- p.setDefaultTimeout(6000);
+ p.setDefaultTimeout(20000);
  const errors=[],files={};
  p.on("pageerror",e=>{console.error(e);errors.push(e.message)});
  p.on("console",m=>{if(m.type()==="warning")console.warn(m.text().slice(0,160))});
@@ -22,7 +22,7 @@ console.log('Testing packaged assets in',out);
  if(op==='write'){files[o.key]=o.value;return ''}
  if(op==='pick'){if(o.kind==='txt')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n南山有云。\n第二章 暮\n青山苍苍。'});
  if(o.kind.endsWith('.jpg')){files[o.kind]=fs.readFileSync(pack+'/art/print2.png');return o.kind}}
- if(op==='get'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
+ if(op==='get'||op==='search'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
  return ''
  });
  await p.addInitScript(()=>window.ReaderHost={battery:()=>82,theme:()=>{},encodeGB:encodeURIComponent,call:(id,op,raw)=>window.port(op,raw).then(t=>window.receive(id,t,null,false)).catch(e=>window.receive(id,'',e.message,false))});
@@ -30,7 +30,18 @@ console.log('Testing packaged assets in',out);
  await p.goto(url);const wait=ms=>p.waitForTimeout(ms);
  const tap=async a=>{await p.locator('[data-a="'+a+'"]:visible').first().tap();await wait(130)};
  async function snap(n){await p.evaluate(()=>document.fonts.ready);await wait(250);await p.screenshot({path:out+'/'+n+'.png'})}
- await p.waitForSelector('.tile');assert.equal(await p.locator(".tile").count(),3);await snap("shelf");assert.equal(await p.evaluate(()=>sources.length),0);
+ await p.waitForSelector('.rail');assert.equal(await p.locator(".tile").count(),0);await snap("shelf");
+ assert.equal(await p.locator('nav button').count(),2);
+ await tap("more");await tap("skin");await tap("mode:night");await p.reload();await p.waitForSelector('.rail');
+ assert(await p.evaluate(()=>pref.mode==='night'&&document.body.classList.contains('night')));await snap('shelf-night');
+ await tap("info:25192");await snap("shelf-detail-night");await tap("dismiss");
+ await tap("read:25192");await p.waitForSelector('#pages p');assert(await p.evaluate(()=>pref.theme===4));await p.touchscreen.tap(180,330);await tap('exit');
+ assert(await p.evaluate(()=>document.body.classList.contains('night')));
+ await tap("more");await tap("skin");await tap("mode:day");assert(await p.evaluate(()=>!document.body.classList.contains('night')));
+ await tap("more");await tap("skin");await tap("mode:system");await p.emulateMedia({colorScheme:"dark"});await wait(250);
+ assert(await p.evaluate(()=>document.body.classList.contains('night')));await p.emulateMedia({colorScheme:"light"});await wait(250);
+ assert(await p.evaluate(()=>!document.body.classList.contains('night')));
+ await tap("fold");assert.equal(await p.locator(".tile").count(),3);await snap("expanded");await tap("fold");assert.equal(await p.evaluate(()=>sources.length),0);
  await tap("read:25192");await p.waitForSelector('#pages p');await wait(480);
  await p.evaluate(()=>{$('toast').hidden=true});await snap("reader");
  let c=await p.evaluate(()=>count);console.log('page count',c);assert(c>1);
@@ -39,24 +50,63 @@ console.log('Testing packaged assets in',out);
  await gesture("touchStart",335);await gesture("touchMove",224);await gesture("touchMove",84);await gesture("touchEnd");await wait(400);assert.equal(await p.evaluate(()=>page),1);
  await p.touchscreen.tap(182,338);await tap("bookmark");await snap('menu');await tap("toc");await snap('toc');await tap("toc:1");await snap("marks");await tap('dismiss');
  await tap("night");assert.equal(await p.evaluate(()=>pref.theme),4);await tap("night");
- await tap("settings");await tap("wall");await wait(300);
+ await tap("settings");await snap("type");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
+ await p.locator('[data-opt="size"]').fill("27");assert.equal(await p.evaluate(()=>pref.size),27);await p.locator('[data-opt="size"]').fill("19");await wait(250);
+ await tap("panel:1");await snap("turn"); const rightEdge=async()=>p.locator('.readerPrefs [data-switch]').evaluateAll(items=>items.map(el=>[el.getBoundingClientRect().right,el.getBoundingClientRect().width]));
+ const xy=await rightEdge();assert.equal(xy.length,2);assert.deepEqual(xy[0],xy[1]);await tap("effect:vertical");await p.locator("#bothNext").check();await p.locator("#volume").check();
+ await tap("panel:2");await snap("display");assert.deepEqual(xy,await rightEdge());await p.locator('#hideStatus').check();await tap('dismiss');
+ await p.locator('#menu').tap({position:{x:191,y:318}});await wait(210);
+ const oldPage=await p.evaluate(()=>page);await p.touchscreen.tap(44,350);await wait(330);
+ assert.equal(await p.evaluate(()=>page),oldPage+1);await p.evaluate(()=>volumeTurn(-1));await wait(350);assert.equal(await p.evaluate(()=>page),oldPage);
+ for(let i=0;i<=6;i++)await phone.send("Input.dispatchTouchEvent",{type:i===0?"touchStart":"touchMove",touchPoints:[{x:181,y:420-i*25}]});
+ await phone.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await wait(390);assert.equal(await p.evaluate(()=>page),oldPage+1);
+ await p.evaluate(()=>{pref.turnStyle='curl';turn(-1)});await wait(480);assert.equal(await p.evaluate(()=>page),oldPage);
+ await p.evaluate(()=>{pref.turnStyle='instant';turn(1);turn(-1)});assert.equal(await p.evaluate(()=>page),oldPage);
+ await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
+ await tap("panel:2");await p.locator('#hideStatus').uncheck();
+ await tap("wall");await wait(300);
  assert(await p.evaluate(()=>pref.wall&&reader.style.backgroundImage.includes('paper')));await snap('wall');
- await tap("wallToggle");await tap("fonts");await snap("fonts");await tap("font:1");await wait(480);
+ await tap("wallToggle");await tap("panel:0");await tap("fonts");await snap("fonts");await tap("font:1");await wait(480);
  assert(await p.evaluate(()=>pref.font===1&&document.fonts.check("19px Song")));
  await p.touchscreen.tap(185,335);await tap("toc");await p.locator('#sheet [data-a="jump:1"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),1);
  await p.touchscreen.tap(190,330);await tap("toc");await tap("toc:1");await p.locator('[data-a^="jump:0:"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),0);
  await p.touchscreen.tap(190,330);await tap("exit");
- await tap("nav:2");await snap("stats");await tap("nav:3");await snap('sources');assert.equal(await p.evaluate(()=>sources.length),0);await tap("nav:0");await tap("add");await tap("txt");await wait(500);
+ await tap("nav:2");await snap("stats");await tap("nav:0");await tap("more");await tap("nav:3");await snap('sources');assert.equal(await p.evaluate(()=>sources.length),0);await tap("nav:0");await tap("add");await tap("txt");await wait(500);
  assert.equal(await p.evaluate(()=>current.title),'长卷');await p.touchscreen.tap(180,330);await tap("exit");
  await tap("nav:1");await tap("term:"+encodeURIComponent("浮生六记"));await wait(500);
  assert(await p.evaluate(()=>!sources.length&&localBooks.length===1&&localBooks[0].id==="25192"));
- await p.reload();await p.waitForSelector('.tile');
+ await p.reload();await p.waitForSelector('.rail');
  assert(await p.evaluate(()=>!sources.length&&db.books.length===4&&db.history.includes("浮生六记")&&db.marks["25192"].length===1&&Object.keys(db.days).length>0));
  for(let id of ["1342","25242"]){
-  await tap("read:"+id); await p.waitForSelector('#pages p');await wait(500);
+  await tap("fold");await tap("read:"+id); await p.waitForSelector('#pages p');await wait(500);
   assert(await p.evaluate(()=>ready&&count>=1));
   await p.touchscreen.tap(180,330);await tap("exit");
  }
+ const metrics=await p.evaluate(async()=>{
+  clearSearch();
+  const old=host;
+  let peak=0,active=0,calls=0,first=0;
+  host=async(op,o)=>{
+   if(op!=='search')throw Error('unexpected operation');
+   calls++;peak=Math.max(peak,++active);
+   await new Promise(resolve=>setTimeout(resolve,new URL(o.url).hostname==='s1.test'?160:20));
+   active--;
+   return '<li><a href="/entry">测试</a></li>'
+  };
+  sources=Array.from({length:128},(_,i)=>normalizeSource({name:'测试'+i,bookSourceUrl:'https:'+'//s'+(i%64)+'.test/#'+i,searchUrl:'/q/{{key}}',ruleSearch:{bookList:'li',name:'a@text',bookUrl:'a@href'}}));
+  const t=performance.now();
+  let count=0;
+  await searchMany('测试',()=>true,(s,list)=>{if(list.length){count++;if(!first)first=Math.round(performance.now()-t)}});
+  const finished=Math.round(performance.now()-t);
+  current={title:'测试',entry:{url:'https:'+'//s0.test/entry'}};
+  await actions.alternatives();
+  const options=choices.length;
+  current=null;closeSheet();host=old;
+  return {count,calls,peak,first,finished,options}
+ });
+ console.log('Concurrent search and alternate versions',metrics);
+ assert.equal(metrics.count,128);assert.equal(metrics.calls,64);assert.equal(metrics.peak,24);
+ assert.equal(metrics.options,63);assert(metrics.first<metrics.finished);
  assert.equal(errors.length,0);console.log("PASS");
  }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

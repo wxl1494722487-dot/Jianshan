@@ -45,10 +45,10 @@ function makeReq(s,q){
 }
 async function request(req){
  let domain=new URL(req.url).hostname,old=cooling.get(domain);
- if(old&&old.until>Date.now())throw Error(old.msg+'，暂缓重试');
- try{let t=await host('get',req);cooling.delete(domain);return t}
- catch(e){if(/TLS|域名|超时|连接/.test(e.message)){let failures=(old?.fails||0)+1;
- cooling.set(domain,{msg:e.message,fails:failures,until:/TLS/.test(e.message)?Date.now()+1800000:failures>=2?Date.now()+300000:0})}throw e}
+ if(req.search&&old&&old.until>Date.now())throw Error(old.msg+'，暂缓重试');
+ try{let t=await host(req.search?'search':'get',req);cooling.delete(domain);return t}
+ catch(e){if(/握手|证书|域名|超时|连接/.test(e.message)){let failures=(old?.fails||0)+1;
+ cooling.set(domain,{msg:e.message,fails:failures,until:/握手|证书/.test(e.message)?Date.now()+90000:failures>=2?Date.now()+60000:0})}throw e}
 }
 function parse(t){
  t=t.trim().replace(/^\uFEFF/,'');if(/^[\[{]/.test(t))try{return JSON.parse(t)}catch{}
@@ -100,11 +100,58 @@ function rows(doc,base,s,chapter=false){
  return chapter?{title,url}:{title,url,author:plain(field(n,r.author)).replace(/^作者\s*[:：]\s*/,''),intro:plain(field(n,r.intro)),cover:secure(field(n,r.coverUrl,'src'),base)}
  }).filter(Boolean)
 }
-async function searchOne(s,q,shared){
+// Keep three recent queries in memory. The rule itself is the cache key.
+const recentQueries=new Map(),usefulSources=new Set(),inflight=new Map();
+function clearSearch(){cooling.clear();recentQueries.clear();usefulSources.clear()}
+function pendingSearch(req){
+ const key=JSON.stringify(req);
+ if(!inflight.has(key))inflight.set(key,request({...req,search:true}).finally(()=>inflight.delete(key)));
+ return inflight.get(key)
+}
+async function searchMany(q,valid,receive){
+ const cache=recentQueries.get(q)||new Map();
+ recentQueries.delete(q);recentQueries.set(q,cache);
+ if(recentQueries.size>3)recentQueries.delete(recentQueries.keys().next().value);
+ const sites=new Map(),todo=sources.filter(allowed);
+ todo.sort((a,b)=>Number(usefulSources.has(b))-Number(usefulSources.has(a)));
+ for(const s of todo){
+  if(!valid())return;
+  const item=cache.get(s);
+  if(item&&Date.now()-item.time<180000){receive(s,item.list);continue}
+  if(s.books){receive(s,s.books);continue}
+  const req=makeReq(s,q);
+  if(!req){receive(s,[],'搜索地址无效',s.name);continue}
+  const site=new URL(req.url).hostname;
+  if(!sites.has(site))sites.set(site,[]);
+  sites.get(site).push([s,req])
+ }
+ const queue=Array.from(sites);
+ async function worker(){
+  while(queue.length&&valid()){
+   const [site,rules]=queue.shift(),shared=new Map();
+   for(const [s,req] of rules){
+    if(!valid())return;
+    let list=[],error='';
+    try{
+     list=await searchOne(s,q,shared,req);
+     if(!valid())return;
+     if(list.length)usefulSources.add(s);
+     cache.set(s,{list,time:Date.now()})
+    }catch(e){
+     if(!valid())return;
+     error=e.message;
+     if(error.includes('握手失败')&&(/^http:\/\//i.test(s.searchUrl)||(!/^https:/i.test(s.searchUrl)&&/^http:/i.test(s.bookSourceUrl))))error='旧 HTTP 书源升级到 HTTPS 时握手失败'
+    }
+    receive(s,list,error,site)
+   }
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(24,queue.length)},worker))
+}
+async function searchOne(s,q,shared,prepared){
  if(s.books)return s.books;
- let req=makeReq(s,q);if(!req)throw Error('搜索地址无效');
- let key=JSON.stringify(req);if(!shared.has(key))shared.set(key,request(req));
- if(shared.size>12)shared.delete(shared.keys().next().value);
+ let req=prepared||makeReq(s,q);if(!req)throw Error('搜索地址无效');
+ let key=JSON.stringify(req);if(!shared.has(key))shared.set(key,pendingSearch(req));
  const t=await shared.get(key);if(!t.trim())throw Error('未收到页面');
  const doc=parse(t),a=rows(doc,req.url,s);
  if(!a.length&&/验证码|安全验证|Just a moment/.test(t))throw Error('网站需要验证');
@@ -167,13 +214,15 @@ async function catalog(b){
  const task=(async()=>{
  if(b.kind==='builtin')return JSON.parse(await file('books/'+b.id+'.json'));
  let cache=await readLocal(key);if(cache)return JSON.parse(cache);
- if(!b.source)throw Error('本地书籍文件不存在');let a=await remoteList(b);await save(key,JSON.stringify(a));return a
+ if(!b.source)throw Error('本地书籍文件不存在');let a=await remoteList(b);if(!b.temporary)await save(key,JSON.stringify(a));return a
  })();lists.set(key,task);try{return await task}catch(e){lists.delete(key);throw e}
 }
 async function chapterText(b,a,i){
  let c=a[i];if(!c)throw Error('没有此章节');if(c.text)return c.text;
  let k=linkFile(b,i+'.txt');if(texts.has(k))return texts.get(k);
- let task=(async()=>{let v=await readLocal(k);if(v)return v;v=await remoteText(b,c);await save(k,v);return v})();
+ let task=(async()=>{let v=b.temporary?b.bodyCache?.get(k):await readLocal(k);if(v)return v;v=await remoteText(b,c);
+ if(b.temporary){if(!b.bodyCache)Object.defineProperty(b,'bodyCache',{value:new Map(),configurable:true});b.bodyCache.set(k,v);if(b.bodyCache.size>6)b.bodyCache.delete(b.bodyCache.keys().next().value)}
+ else await save(k,v);return v})();
  texts.set(k,task);try{return await task}finally{texts.delete(k)}
 }
 function splitText(t){
@@ -185,4 +234,5 @@ function splitText(t){
  for(let i=0;i<line.length;i+=12000){if(len>=12000){flush();title=title.split(' · ')[0]+' · '+(rows.length+1)}let part=line.slice(i,i+12000);paragraphs.push(part);len+=part.length}
  }flush();if(!rows.length)throw Error('未找到可读内容');return rows
 }
+function purgeTrial(b){lists.delete(linkFile(b,'toc.json'));delete b.bodyCache}
 

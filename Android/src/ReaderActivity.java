@@ -20,7 +20,7 @@ import org.json.*;
 
 public final class ReaderActivity extends Activity {
     static final String HOST="appassets.androidplatform.net";
-    final ExecutorService net=Executors.newFixedThreadPool(7),disk=Executors.newSingleThreadExecutor();
+    final ExecutorService net=Executors.newFixedThreadPool(7),searchNet=Executors.newFixedThreadPool(24),disk=Executors.newSingleThreadExecutor();
     final ConcurrentHashMap<String,byte[]> answers=new ConcurrentHashMap<>();
     android.widget.FrameLayout root;
     WebView view;
@@ -62,9 +62,9 @@ public final class ReaderActivity extends Activity {
                             if(b!=null)return local("text/plain",new ByteArrayInputStream(b));
                         } else if(p.startsWith("data/")){
                             File f=file(p.substring(5));
-                            return local(p.endsWith(".jpg")?"image/jpeg":"text/plain",new FileInputStream(f));
+                            return local(p.endsWith(".jpg")?"image/jpeg":p.endsWith(".ttf")?"font/ttf":p.endsWith(".otf")?"font/otf":"text/plain",new FileInputStream(f));
                         } else if(!p.contains("..") && p.matches("[A-Za-z0-9_./-]+")){
-                            String mime=p.endsWith(".html")?"text/html":p.endsWith(".css")?"text/css":p.endsWith(".js")?"application/javascript":p.endsWith(".png")?"image/png":p.endsWith(".otf")?"font/otf":p.endsWith(".ttf")?"font/ttf":"application/json";
+                            String mime=p.endsWith(".html")?"text/html":p.endsWith(".css")?"text/css":p.endsWith(".js")?"application/javascript":p.endsWith(".png")?"image/png":p.endsWith(".jpg")?"image/jpeg":p.endsWith(".otf")?"font/otf":p.endsWith(".ttf")?"font/ttf":"application/json";
                             return local(mime,getAssets().open(p));
                         }
                     } catch(Exception ignored){}
@@ -79,6 +79,22 @@ public final class ReaderActivity extends Activity {
     WebResourceResponse local(String mime,InputStream s){
         return new WebResourceResponse(mime,mime.startsWith("text/")||mime.contains("javascript")||mime.contains("json")?"utf-8":null,200,"OK",Collections.singletonMap("Cache-Control","no-store"),s);
     }
+    boolean pageKeys=false;
+    int heldKey=-1;
+    @Override public boolean dispatchKeyEvent(KeyEvent e){
+        int key=e.getKeyCode();
+        if(key==KeyEvent.KEYCODE_VOLUME_UP||key==KeyEvent.KEYCODE_VOLUME_DOWN){
+            if(e.getAction()==KeyEvent.ACTION_UP && heldKey==key){heldKey=-1;return true;}
+            if(pageKeys && live && e.getAction()==KeyEvent.ACTION_DOWN){
+                if(e.getRepeatCount()==0){
+                    heldKey=key;
+                    event(key==KeyEvent.KEYCODE_VOLUME_DOWN?"volumeTurn(1)":"volumeTurn(-1)");
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
     void event(String code){runOnUiThread(()->{if(view!=null && live)view.evaluateJavascript(code,null);});}
     @Override protected void onPause(){event("window.life&&life(false)");super.onPause();}
     @Override protected void onResume(){super.onResume();event("window.life&&life(true)");}
@@ -86,9 +102,9 @@ public final class ReaderActivity extends Activity {
         if(!live){super.onBackPressed();return;}
         view.evaluateJavascript("window.backPress?backPress():false",r->{if(!"true".equals(r))moveTaskToBack(true);});
     }
-    @Override protected void onDestroy(){live=false;net.shutdownNow();disk.shutdown();if(view!=null)view.destroy();view=null;super.onDestroy();}
+    @Override protected void onDestroy(){live=false;net.shutdownNow();searchNet.shutdownNow();disk.shutdown();if(view!=null)view.destroy();view=null;super.onDestroy();}
     File file(String name)throws IOException{
-        if(!name.matches("[A-Za-z0-9_-]{1,110}\\.(txt|jpg|json)"))throw new IOException("文件名无效");
+        if(!name.matches("[A-Za-z0-9_-]{1,110}\\.(txt|jpg|json|ttf|otf)"))throw new IOException("文件名无效");
         return new File(getFilesDir(),name);
     }
     void save(String key,byte[] bytes)throws IOException{
@@ -130,7 +146,8 @@ public final class ReaderActivity extends Activity {
             HttpURLConnection c=(HttpURLConnection)url.openConnection();
             try {
                 c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(11000);c.setReadTimeout(20000);
+                boolean search=obj.optBoolean("search");
+                c.setConnectTimeout(search?6500:11000);c.setReadTimeout(search?9000:20000);
                 c.setRequestProperty("User-Agent",userAgent);
                 c.setRequestProperty("Accept-Language","zh-CN,zh;q=0.9");
                 if(!post.isEmpty()){
@@ -148,6 +165,41 @@ public final class ReaderActivity extends Activity {
         }
         throw new IOException("重定向过多");
     }
+    static byte[] jsonImage(Object item,int depth){
+        if(depth>5)return null;
+        if(item instanceof String){
+            String text=(String)item;
+            if(text.startsWith("data:image/"))text=text.substring(text.indexOf(',')+1);
+            try{
+                byte[] bytes=android.util.Base64.decode(text,android.util.Base64.DEFAULT);
+                BitmapFactory.Options info=new BitmapFactory.Options();info.inJustDecodeBounds=true;
+                BitmapFactory.decodeByteArray(bytes,0,bytes.length,info);
+                if(info.outWidth>0&&info.outHeight>0)return bytes;
+            }catch(IllegalArgumentException ignored){}
+        }else if(item instanceof JSONObject){
+            for(String key:new String[]{"image","background","wallpaper","base64","data","imageBase64","backgroundImage","images"}){
+                byte[] data=jsonImage(((JSONObject)item).opt(key),depth+1);
+                if(data!=null)return data;
+            }
+        }else if(item instanceof JSONArray){
+            JSONArray list=(JSONArray)item;
+            for(int i=0;i<Math.min(list.length(),32);i++){
+                byte[] data=jsonImage(list.opt(i),depth+1);if(data!=null)return data;
+            }
+        }
+        return null;
+    }
+    static byte[] wallpaperBytes(byte[] data)throws Exception{
+        int n=0;
+        while(n<data.length && n<128 && ((data[n]&255)<=32 || data[n]==-17 || data[n]==-69 || data[n]==-65))n++;
+        if(n>=data.length || (data[n]!='{' && data[n]!='[' && data[n]!='"'))return data;
+        try{
+            Object json=new JSONTokener(new String(data,n,data.length-n,StandardCharsets.UTF_8)).nextValue();
+            byte[] image=jsonImage(json,0);
+            if(image!=null)return image;
+        }catch(JSONException ignored){}
+        throw new IOException("JSON 需包含 Base64 图片或图片数据地址");
+    }
     void image(String key,byte[] data)throws Exception{
         BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(data,0,data.length,opt);
@@ -160,10 +212,44 @@ public final class ReaderActivity extends Activity {
         b.compress(Bitmap.CompressFormat.JPEG,92,out);b.recycle();save(key,out.toByteArray());
     }
     void failed(int id,Exception e){
-        String message=e instanceof javax.net.ssl.SSLException?"TLS 安全连接失败":e instanceof SocketTimeoutException?"网络超时":e instanceof UnknownHostException?"域名无法解析":e.getMessage();
+        String message=e.getMessage();
+        if(e instanceof javax.net.ssl.SSLException){
+            message="HTTPS 握手失败，站点或网络中断了安全连接";
+            for(Throwable cause=e;cause!=null;cause=cause.getCause()){
+                if(cause instanceof javax.net.ssl.SSLPeerUnverifiedException||cause instanceof java.security.cert.CertificateException||cause instanceof java.security.cert.CertPathValidatorException)
+                    message="站点证书不受信任或域名不匹配";
+                if(cause instanceof java.security.cert.CertificateExpiredException||cause instanceof java.security.cert.CertificateNotYetValidException){
+                    message="证书不在有效期内，请检查系统时间";break;
+                }
+            }
+        }else if(e instanceof SocketTimeoutException)message="网络超时";
+        else if(e instanceof UnknownHostException)message="域名无法解析";
+        else if(e instanceof ConnectException)message="网站无法连接";
+        else if(e instanceof SocketException)message="网络连接中断";
         reply(id,null,message==null||message.isEmpty()?"读取失败":message);
     }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        if(view!=null)view.evaluateJavascript("if(typeof systemChanged==='function')systemChanged()",null);
+    }
     public final class Port {
+        @JavascriptInterface public void controls(boolean keys,boolean hide){
+            runOnUiThread(()->{
+                if(view==null)return;
+                pageKeys=keys;
+                if(Build.VERSION.SDK_INT>=30){
+                    WindowInsetsController bars=getWindow().getInsetsController();
+                    if(bars==null)return;
+                    if(hide)bars.hide(WindowInsets.Type.statusBars());else bars.show(WindowInsets.Type.statusBars());
+                } else {
+                    if(hide)getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                    else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                }
+            });
+        }
+        @JavascriptInterface public boolean systemDark(){
+            return (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        }
         @JavascriptInterface public int battery(){return ((BatteryManager)getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);}
         @JavascriptInterface public String encodeGB(String query)throws Exception{return URLEncoder.encode(query,"GB18030");}
         @JavascriptInterface public void theme(String color,boolean dark){
@@ -178,11 +264,11 @@ public final class ReaderActivity extends Activity {
         }
         @JavascriptInterface public void call(int id,String op,String raw){
             if(op.equals("pick")){runOnUiThread(()->choose(id,raw));return;}
-            (op.equals("get")||op.equals("cover")?net:disk).execute(()->{
+            (op.equals("search")?searchNet:op.equals("get")||op.equals("cover")?net:disk).execute(()->{
                 try{
                     JSONObject o=new JSONObject(raw);String k=o.optString("key"),r="";
                     switch(op){
-                        case "get":r=decode(fetch(o));break;
+                        case "search":case "get":r=decode(fetch(o));break;
                         case "cover":image(k,fetch(o));break;
                         case "write":save(k,o.getString("value").getBytes(StandardCharsets.UTF_8));break;
                         case "erase":file(k).delete();break;
@@ -198,7 +284,7 @@ public final class ReaderActivity extends Activity {
             if(pending>=0){reply(id,null,"请先完成上次选择");return;}
             kind=new JSONObject(raw).getString("kind");pending=id;
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType(kind.endsWith(".jpg")?"image/*":"*/*");startActivityForResult(i,32);
+            i.setType(kind.endsWith(".jpg")&&!kind.startsWith("paper")?"image/*":"*/*");startActivityForResult(i,32);
         }catch(Exception e){pending=-1;failed(id,e);}
     }
     @Override protected void onActivityResult(int code,int status,Intent intent){
@@ -209,11 +295,18 @@ public final class ReaderActivity extends Activity {
         Uri u=intent.getData();
         disk.execute(()->{
             try{
-                byte[] b=bytes(getContentResolver().openInputStream(u),mode.endsWith(".jpg")?40000000:20000000);
-                if(mode.endsWith(".jpg")){image(mode,b);reply(id,mode,null);return;}
+                boolean font=mode.equals("font");
+                byte[] b=bytes(getContentResolver().openInputStream(u),font?100000000:mode.endsWith(".jpg")?40000000:20000000);
+                if(mode.endsWith(".jpg")){image(mode,mode.startsWith("paper")?wallpaperBytes(b):b);reply(id,mode,null);return;}
                 String name="本地书籍";
                 try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())name=c.getString(0);}
-                reply(id,new JSONObject().put("name",name).put("text",decode(b)).toString(),null);
+                if(font){
+                    int header=b.length<12?0:java.nio.ByteBuffer.wrap(b).getInt();
+                    if(header!=0x00010000 && header!=0x4f54544f)throw new IOException("请选择可用的 TTF 或 OTF 字体");
+                    String key="font"+UUID.nameUUIDFromBytes(b)+(header==0x4f54544f?".otf":".ttf");
+                    save(key,b);
+                    reply(id,new JSONObject().put("name",name).put("key",key).toString(),null);
+                }else reply(id,new JSONObject().put("name",name).put("text",decode(b)).toString(),null);
             }catch(Exception e){failed(id,e);}
         });
     }
