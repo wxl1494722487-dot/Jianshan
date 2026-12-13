@@ -1,5 +1,4 @@
 'use strict';
-const textures=[];
 const papers=[['明亮','#ffffff','#262829'],['书纸','#f6f0e3','#352f28'],['雾灰','#e6eaec','#253137'],['浅青','#e0ede6','#24392d'],['夜间','#191b1f','#bfc2c7']];
 const fonts=[['思源宋体','Song'],['系统字体','sans-serif'] ];
 const pages=$('pages'),paper=$('paper'),running=$('running'),folio=$('folio');
@@ -43,9 +42,6 @@ function appearance(){
  reader.classList.toggle("pinned",!!pref.pinned);reader.style.backgroundColor=bg;reader.style.color=color;reader.style.setProperty('--edge',pref.edge+'px');
  const alpha=1-pref.opacity/100*(dark?.6:1),mix=bg+Math.round(alpha*255).toString(16).padStart(2,'0');
  reader.style.backgroundImage=pref.wall&&pref.picture?'linear-gradient('+mix+','+mix+'),url(data/'+pref.picture+')':'none';
- if(!pref.wall&&textures[pref.texture-1]){
-  reader.style.backgroundImage=(dark?'linear-gradient(#191b1feb,#191b1feb),':'')+'url(art/paper'+pref.texture+'.jpg)'
- }
  if(appliedTheme!==bg){ReaderHost.theme(bg,dark);appliedTheme=bg}
  meter()
 }
@@ -279,11 +275,10 @@ function optionsRange([k,t,min,max,step]){
  '<input aria-label="'+t+'" data-opt="'+k+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+pref[k]+'">'+ico('nudge:'+k+':1','plus','增大'+t,'glass')+'</div>'
 }
 function paperStrip(){
- const swatches=papers.map(([name,bg,ink],i)=>['theme:'+i,name,'background-color:'+bg+';color:'+ink,!pref.wall&&!pref.texture&&i===pref.theme]);
- swatches.splice(2,0,...textures.map((name,i)=>['texture:'+(i+1),name,'background-image:url(art/paper'+(i+1)+'.jpg);color:#3d3227',!pref.wall&&pref.texture===i+1]));
- return '<div class="papers" role="group" aria-label="阅读背景">'+swatches.map(([action,name,style,selected])=>
-  '<button type="button" data-a="'+action+'" aria-label="'+esc(name)+'" aria-pressed="'+selected+'" style="'+style+'">'+(selected?ic('check'):'')+'</button>'
- ).join('')+'</div>'
+ return '<div class="papers" role="group" aria-label="阅读背景">'+papers.map(([name,bg,ink],i)=>{
+  const selected=!pref.wall&&i===pref.theme;
+  return '<button type="button" data-a="theme:'+i+'" aria-label="'+esc(name)+'" aria-pressed="'+selected+'" style="background-color:'+bg+';color:'+ink+'">'+(selected?ic('check'):'')+'</button>'
+ }).join('')+'</div>'
 }
 function settings(){
  finishTurn();
@@ -352,7 +347,6 @@ actions.nudge=(k,d)=>{
 actions.settings=()=>{optionTab=0;settings()};
 actions.fonts=()=>popup('fonts','正文字体',btn('fontImport',ic('plus')+'导入本地字体 · TTF / OTF','chip wide')+fonts.map(([n,f],i)=>btn('font:'+i,`<small>${esc(n)}</small><div style="font-family:${f}">行到水穷处，坐看云起时。</div>`,'fontoption wide '+(pref.font===i?'selected':''))).join(''));
 actions.font=async i=>{pref.font=+i;persist();closeSheet();showMenu(false);await flow(current.offset)};
-actions.texture=i=>{pref.wall=false;pref.texture=+i;if(pref.theme!==4)pref.dayPaper=pref.theme=1;persist();appearance();settings()};
 function choosePaper(i){
  if((pref.theme===4)!==(i===4))pref.readerNight=i===4;
  if(pref.theme!==4)pref.dayPaper=pref.theme;
@@ -360,7 +354,7 @@ function choosePaper(i){
  if(i!==4)pref.dayPaper=i;
  persist();appearance();showMenu(true)
 }
-actions.theme=i=>{pref.texture=0;pref.wall=false;choosePaper(+i);settings()};
+actions.theme=i=>{pref.wall=false;choosePaper(+i);settings()};
 actions.night=()=>choosePaper(pref.theme===4?(pref.dayPaper||0):4);
 async function checkPicture(key){
  if(!/^paper[a-z0-9_-]+\.jpg$/i.test(key))throw Error('背景图片文件名无效');
@@ -382,7 +376,7 @@ async function pickWallpaper(format){
   key=await host('pick',{kind:'paper'+uid()+'.jpg',format});
   await checkPicture(key);
   if(current!==target||!button.isConnected||dialog!=='settings')return;
-  pref.picture=key;pref.texture=0;pref.wall=true;key='';
+  pref.picture=key;pref.wall=true;key='';
   persist();appearance();settings()
  }catch(e){
   if(e.message!=='cancel'&&current===target&&button.isConnected&&dialog==='settings'){

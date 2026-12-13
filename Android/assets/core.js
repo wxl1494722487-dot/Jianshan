@@ -60,7 +60,7 @@ document.addEventListener('click',async e=>{
   handle(ex)
  }
 });
-const defaults={font:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,texture:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
+const defaults={font:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
 const db=JSON.parse(localStorage.getItem('library')||'null')||{books:[],marks:{},history:[],days:{},prefs:{...defaults},list:false};
 db.books=db.books.filter(b=>b.kind!=='builtin'||b.source);
 const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));

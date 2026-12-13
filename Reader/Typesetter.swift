@@ -251,17 +251,7 @@ enum WallpaperFile {
     }
 }
 
-enum PaperPrint {
-    static let names=["素笺","书影","牛皮纸"]
-    static let images:[CGImage?]=(1...3).map { n in
-        guard let url=Resources.url("paper\(n)","jpg"),
-              let src=CGImageSourceCreateWithURL(url as CFURL,nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(src,0,nil)
-    }
-    static func image(_ n:Int)->CGImage? { (1...3).contains(n) ? images[n-1]:nil }
-}
 @MainActor @Observable final class PageWallpaper {
-    var preset:Int { didSet { defaults.set(preset,forKey:"reader.paperTexture") } }
     private(set) var image:CGImage?
     private(set) var working = false
     private let defaults:UserDefaults
@@ -273,7 +263,6 @@ enum PaperPrint {
     }
     init(defaults:UserDefaults = .standard) {
         self.defaults = defaults
-        preset=defaults.integer(forKey:"reader.paperTexture")
         strength = defaults.object(forKey:"wallpaperStrength") as? Double ?? 0.22
         enabled = defaults.bool(forKey:"wallpaperEnabled")
     }
@@ -287,11 +276,9 @@ enum PaperPrint {
         working = true
         defer { working=false }
         image = try await WallpaperFile.install(data)
-        preset=0
         enabled=true
     }
     func reset() {
-        preset=0
         enabled=false
         strength=0.22
     }
@@ -302,13 +289,7 @@ struct ReadingBackground:View {
     let wallpaper:PageWallpaper
     var body:some View {
         paper.background.overlay {
-            if !wallpaper.enabled,let image=PaperPrint.image(wallpaper.preset) {
-                GeometryReader { proxy in
-                    Image(decorative:image,scale:1).resizable().scaledToFill()
-                        .frame(width:proxy.size.width,height:proxy.size.height).clipped()
-                        .opacity(paper == .night ? 0.075:1)
-                }
-            } else if wallpaper.enabled, let image = wallpaper.image {
+            if wallpaper.enabled, let image = wallpaper.image {
                 GeometryReader { proxy in
                     Image(decorative:image,scale:1).resizable().scaledToFill()
                         .frame(width:proxy.size.width,height:proxy.size.height)
@@ -515,43 +496,31 @@ struct ReadingOptions:View {
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.font(.system(size:16)).toggleStyle(.switch)
     }
-    private var currentPaper:Int {
-        wallpaper.enabled ? -1 : (wallpaper.preset>0 ? 10+wallpaper.preset:style.paper.rawValue)
-    }
-    private func swatch(_ id:Int,name:String,ink:Color,action:@escaping ()->Void, @ViewBuilder fill:()->some View)->some View {
-        let selected=currentPaper==id
-        return Button(action:action) {
-            Color.clear.frame(width:68,height:44)
-                .background { fill() }.clipShape(Capsule())
+    private var currentPaper:Paper? { wallpaper.enabled ? nil : style.paper }
+    private func swatch(_ paper:Paper)->some View {
+        let selected=currentPaper==paper
+        return Button {
+            style.paper=paper
+            wallpaper.enabled=false
+        } label:{
+            Capsule().fill(paper.background).frame(width:68,height:44)
                 .overlay { Capsule().strokeBorder(selected ? accent:Color.secondary.opacity(0.24),lineWidth:selected ? 1.7:0.7) }
                 .overlay {
-                    if selected { Image(systemName:"checkmark").font(.system(size:15,weight:.semibold)).foregroundStyle(ink) }
+                    if selected { Image(systemName:"checkmark").font(.system(size:15,weight:.semibold)).foregroundStyle(paper.ink) }
                 }.contentShape(Capsule())
-        }.buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected:[]).id(id)
+        }.buttonStyle(.plain).accessibilityLabel(paper.title).accessibilityAddTraits(selected ? .isSelected:[]).id(paper)
     }
     private var paperStrip:some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing:10) {
                     ForEach(Paper.allCases,id:\.self) { paper in
-                        swatch(paper.rawValue,name:paper.title,ink:paper.ink) {
-                            style.paper=paper;wallpaper.preset=0;wallpaper.enabled=false
-                        } fill:{ paper.background }
-                        if paper == .oat {
-                            ForEach(1...PaperPrint.names.count,id:\.self) { n in
-                                if let image=PaperPrint.image(n) {
-                                    swatch(10+n,name:PaperPrint.names[n-1],ink:Color(hex:0x3D3227)) {
-                                        wallpaper.preset=n;wallpaper.enabled=false
-                                        if style.paper != .night { style.paper = .oat }
-                                    } fill:{ Image(decorative:image,scale:1).resizable().scaledToFill() }
-                                }
-                            }
-                        }
+                        swatch(paper)
                     }
                 }
             }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize,axes:.horizontal)
             .onChange(of:currentPaper,initial:true) { _,id in
-                if id >= 0 { proxy.scrollTo(id) }
+                if let id { proxy.scrollTo(id) }
             }
         }.frame(height:46)
     }

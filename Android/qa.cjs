@@ -136,6 +136,13 @@ console.log('Testing packaged assets in',out);
  await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
  await tap("panel:2");await p.locator('#hideStatus').uncheck();
  assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[false,false]);
+ const swatches=p.locator('.papers button');
+ assert.deepStrictEqual(await swatches.evaluateAll(items=>items.map(b=>b.getAttribute('aria-label'))),['明亮','书纸','雾灰','浅青','夜间']);
+ for(const i of [1,2,3,4,0]){
+  await tap('theme:'+i);
+  assert.equal(await swatches.nth(i).getAttribute('aria-pressed'),'true');
+  assert(await p.evaluate(()=>reader.style.backgroundImage==='none'));
+ }
  await tap("wall");await wait(300);
  assert(await p.evaluate(()=>pref.wall&&reader.style.backgroundImage.includes('paper')));await snap('wall');
  await tap("wallToggle");await tap("panel:0");await tap("fonts");await snap("fonts");await tap("font:1");await wait(480);
